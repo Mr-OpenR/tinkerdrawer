@@ -6,6 +6,12 @@ pub extern service Native {
     fn copy_secret(text: [u8]) -> u32 = "tinker_copy_secret"
 
     @target(os = "windows")
+    fn copy_picture(png: [u8], rgba: [u8], side: u64) -> u32 = "tinker_copy_picture"
+
+    @target(os = "windows")
+    fn show_file(path: [u8]) -> u32 = "tinker_show_file"
+
+    @target(os = "windows")
     fn steady_drawing() = "tinker_steady_drawing"
 }
 
@@ -15,5 +21,25 @@ pub fn copy_secret(host: u64, text: str) -> bool needs { Native, ui.WindowHost }
     match std.os.target() {
         .Windows | .MacOs => Native.copy_secret(std.bytes.of_str(text).view_of()) == 1
         _ => ui.engine.host_clipboard_write(host, text)
+    }
+}
+
+/// Copies a QR code as a picture. On Windows it goes in twice, for programs that cannot paste a PNG.
+pub fn copy_picture(code: tinkerdrawer.qr.Code, scale: u64) -> bool needs { Native, ui.desktop.Host } {
+    let png = tinkerdrawer.qr.png(code, scale)
+    match std.os.target() {
+        .Windows => {
+            let (pixels, side) = tinkerdrawer.app.qr_pixels(code, scale)
+            Native.copy_picture(png.view_of(), pixels.view_of(), side) == 1
+        }
+        _ => (try ui.desktop.clipboard_write_png(png)).is_ok()
+    }
+}
+
+/// Opens the folder a file is in, with the file selected.
+pub fn show_file(path: str) -> bool needs { Native, ui.desktop.Host } {
+    match std.os.target() {
+        .Windows => Native.show_file(std.bytes.of_str(path).view_of()) == 1
+        _ => (try ui.desktop.reveal_file(path)).is_ok()
     }
 }

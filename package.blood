@@ -22,7 +22,7 @@ Package {
         Dep { name: "zip", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["tinker_copy_secret", "tinker_steady_drawing"]
+        symbols: ["tinker_copy_secret", "tinker_copy_picture", "tinker_show_file", "tinker_steady_drawing"]
         windows: Link { c_sources: ["src/native/windows.c"], libs: ["user32"] }
         macos: Link { c_sources: ["src/native/mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
     }

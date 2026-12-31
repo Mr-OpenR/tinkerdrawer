@@ -99,7 +99,7 @@ pub fn run() -> u8 needs { tinkerdrawer.Machine, tinkerdrawer.native.Native, ui.
         if todo.copy is .Some(text) { toast = if ui.engine.host_clipboard_write(s.host, text) { "Copied" } else { "Could not copy" } }
         if todo.copy_secret is .Some(text) { toast = if tinkerdrawer.native.copy_secret(s.host, text) { "Copied" } else { "Could not copy" } }
         if todo.copy_qr && qr is .Some(code) {
-            toast = if (try ui.desktop.clipboard_write_png(tinkerdrawer.qr.png(code, QR_SCALE))).is_ok() { "Copied" } else { "Could not copy" }
+            toast = if tinkerdrawer.native.copy_picture(code, QR_SCALE) { "Copied" } else { "Could not copy" }
         }
         if todo.save_qr && qr is .Some(code) {
             let png = tinkerdrawer.qr.png(code, QR_SCALE)
@@ -122,7 +122,7 @@ priv fn tell(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, m
     r.wake_now()
 }
 
-priv fn do_jobs(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, mut s: tinkerdrawer.app.State, mut work: tinkerdrawer.work.Work, jobs: [tinkerdrawer.app.BenchJob]) needs { tinkerdrawer.Machine, ui.desktop.Host, ui.WindowHost } {
+priv fn do_jobs(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, mut s: tinkerdrawer.app.State, mut work: tinkerdrawer.work.Work, jobs: [tinkerdrawer.app.BenchJob]) needs { tinkerdrawer.Machine, tinkerdrawer.native.Native, ui.desktop.Host, ui.WindowHost } {
     for job in jobs {
         match job {
             .Run { token, request } => if !tinkerdrawer.work.start(mut work, s.program, token, request) {
@@ -149,7 +149,7 @@ priv fn do_jobs(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>
                 if text.is_empty() { s.notice = "There is nothing to paste. Copy something first, then try again."; r.invalidate_all() }
                 else { tell(mut r, mut s, .Bench(.Pasted { at, text })) }
             }
-            .Reveal(path) => if (try ui.desktop.reveal_file(path)).is_err() { s.notice = "It could not be shown. It is here: $path"; r.invalidate_all() }
+            .Reveal(path) => if !tinkerdrawer.native.show_file(path) { s.notice = "It could not be shown. It is here: $path"; r.invalidate_all() }
         }
     }
     let token = work.token
