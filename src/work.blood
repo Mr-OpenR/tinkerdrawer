@@ -16,6 +16,13 @@ priv fn hold(mut w: Work, move c: std.sys.IoChild) needs { std.sys.Process } {
     if move old is .Some(left) { left.abort() }
 }
 
+/// Removes what a tool named as unfinished. A tool that ended well has already removed it itself.
+priv fn tidy(mut w: Work) needs { std.sys.Fs } {
+    for line in std.text.split(std.text.from_utf8_lossy(w.err.view_of()), "\n") { tinkerdrawer.paths.discard(line.trim()) }
+    w.out = std.bytes.Bytes.new()
+    w.err = std.bytes.Bytes.new()
+}
+
 /// Everything there is to read right now. False once the other end is closed.
 priv fn drain(mut c: std.sys.IoChild, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> bool {
     let open = true
@@ -37,10 +44,8 @@ pub fn stop(mut w: Work) needs { std.sys.Process, std.sys.Fs } {
         let child = move c
         let _ = drain(mut child, mut w.out, mut w.err)
         child.abort()
-        for line in std.text.split(std.text.from_utf8_lossy(w.err.view_of()), "\n") { tinkerdrawer.paths.discard(line.trim()) }
     }
-    w.out = std.bytes.Bytes.new()
-    w.err = std.bytes.Bytes.new()
+    tidy(mut w)
 }
 
 /// Hands a request to a new copy of `program`. False when it could not be started.
@@ -74,8 +79,7 @@ pub fn poll(mut w: Work) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
         if drain(mut child, mut w.out, mut w.err) { hold(mut w, move child); return .None }
         let _ = try child.close_exit()
         let words = std.text.from_utf8_lossy(w.out.view_of())
-        w.out = std.bytes.Bytes.new()
-        w.err = std.bytes.Bytes.new()
+        tidy(mut w)
         return .Some(words)
     }
     .None

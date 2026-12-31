@@ -168,6 +168,8 @@ pub fn update_bench(mut s: State, move msg: BenchMsg, mut cmds: ui.Cmds<Msg>) {
         .Menu(at) => {
             s.bench.menu = if s.bench.menu == .Some(at) { .None } else { .Some(at) }
             s.bench.menu_place = .None
+            // Or else the text box that had the keyboard would take the arrow keys.
+            cmds.focus(field_id(spec(s).fields[at].key).child("trigger").child("action"))
         }
         .MenuMove(by) => if s.bench.menu is .Some(at) {
             let all = spec(s).fields[at].choices.clone()

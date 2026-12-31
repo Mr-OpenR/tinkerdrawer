@@ -67,6 +67,7 @@ test "a folder name cannot run as a command when the text is pasted" {
     let odd = "/A \"b\" $$(touch x) it's/app"
     assert tinkerdrawer.cli.quoted_in(.Posix, odd) == "'/A \"b\" $$(touch x) it'\\''s/app'"
     // PowerShell writes a quote inside quotes twice.
+    assert tinkerdrawer.cli.quoted_in(.Windows, "C:\\a’; calc; ‘") == "'C:\\a’’; calc; ‘‘'"
     assert tinkerdrawer.cli.quoted_in(.Windows, odd) == "'/A \"b\" $$(touch x) it''s/app'"
 }
 

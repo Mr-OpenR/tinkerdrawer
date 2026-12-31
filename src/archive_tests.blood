@@ -15,7 +15,7 @@ priv fn zipped(folder: str, name: str, inside: [str]) -> str needs { tinkerdrawe
 }
 
 test "names that could escape or that some system cannot store are unsafe" {
-    for bad in ["", "/etc/x", "../x", "a/../../x", "C:/x", "a\\..\\x", "a:stream", "nul", "a/COM1.txt", "a/b.", "a/b ", "a//b", "a\nb"] { assert unsafe_name(bad) }
+    for bad in ["", "/etc/x", "../x", "a/../../x", "C:/x", "a\\..\\x", "a:stream", "nul", "a/COM1.txt", "COM¹.txt", "LPT²", "CONIN$$", "a/b.", "a/b ", "a//b", "a\nb"] { assert unsafe_name(bad) }
     for good in ["a.txt", "a/b/", "Zoë/日本.txt", ".env"] { assert !unsafe_name(good) }
 }
 
@@ -61,6 +61,55 @@ test "a ZIP with a bad name, clashing names or damage unpacks nothing" {
         match try unzip(path, "") { .Ok(_) => assert false, .Err(e) => assert e.message.contains("damaged") }
         assert (try unzip(put(top, "not.zip", "plain words"), "")).is_err()
         assert ((try std.sys.Fs.list(top)).ok() ?? []).len() == 5
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "folders that differ only in capitals are refused" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        assert (try unzip(zipped(dir.path(), "two", ["Dir/a", "dir/b"]), "")).is_err()
+        assert (try unzip(zipped(dir.path(), "one", ["Dir/a", "Dir/b", "Dir/In/c"]), "")).is_ok()
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "a folder given as .. is packed under its own name" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let _ = put(tinkerdrawer.paths.join(dir.path(), "real"), "a.txt", "x")
+        let _ = put(tinkerdrawer.paths.join(tinkerdrawer.paths.join(dir.path(), "real"), "sub"), "b.txt", "x")
+        let up = "${dir.path()}/real/sub/.."
+        let .Ok(packed) = try make([up], "Up") else { assert false; return }
+        let .Ok(a) = try open(packed.files[0]) else { assert false; return }
+        assert a.entries().len() == 2
+        for e in a.entries() { assert e.path.starts_with("real/") }
+        assert (try dir.close()).is_ok()
+    }
+}
+
+priv fn mark_of(path: str) -> str needs { tinkerdrawer.Machine } {
+    if std.os.target() is .Windows { return (try std.sys.Fs.read_text(mark_path(path))).ok() ?? "" }
+    let ask = std.sys.command("/usr/bin/xattr")
+    ask.args = ["-p", "com.apple.quarantine", path.clone()]
+    let got = try std.sys.run_bytes(ask, 4096)
+    if got is .Ok(g) { std.text.from_utf8_lossy(g.stdout.view_of()).trim().clone() } else { "" }
+}
+
+test "what comes out of a downloaded ZIP is still marked as downloaded" {
+    provide { tinkerdrawer.Machine } {
+        if std.os.target() is .Linux { return }
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let path = zipped(dir.path(), "got", ["in/a.txt"])
+        let mark = if std.os.target() is .Windows { "[ZoneTransfer]\r\nZoneId=3\r\n" } else { "0083;00000000;Safari;" }
+        if std.os.target() is .Windows { assert tinkerdrawer.paths.write_new(mark_path(path), std.bytes.of_str(mark).view_of(), tinkerdrawer.paths.SHARED) }
+        else {
+            let put = std.sys.command("/usr/bin/xattr")
+            put.args = ["-w", "com.apple.quarantine", mark.clone(), path.clone()]
+            assert (try std.sys.run_bytes(put, 4096)).is_ok()
+        }
+        let .Ok(back) = try unzip(path, "") else { assert false; return }
+        assert mark_of(tinkerdrawer.paths.join(tinkerdrawer.paths.join(back.files[0], "in"), "a.txt")).trim() == mark.trim()
         assert (try dir.close()).is_ok()
     }
 }

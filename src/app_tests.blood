@@ -27,6 +27,12 @@ priv fn Rig.send(mut r: Rig, move msg: Msg) {
 
 priv fn Rig.key(mut r: Rig, key: ui.KeyIn) { r.input(.Key { key }) }
 
+priv fn Rig.click(mut r: Rig, id: ui.Id) {
+    let .Some(at) = r.w.rect_of(id) else { assert false; return }
+    r.input(.Down { x: at.x + 9.0, y: at.y + 9.0 })
+    r.input(.Up { x: at.x + 9.0, y: at.y + 9.0 })
+}
+
 priv fn Rig.type(mut r: Rig, at: ui.Id, text: str) {
     r.input(.Focus { id: at })
     r.input(.Commit { text: text.clone() })
@@ -255,8 +261,9 @@ test "arrow keys change the choice in an open menu, and Return closes it" {
     let r = rig()
     r.open("change-case")
     let choices = spec(r.s).fields[1].choices.clone()
-    r.input(.Focus { id: menu_trigger(1, r.s) })
-    r.key(.Enter)
+    // The text box had the keyboard when the mouse opened the menu.
+    r.input(.Focus { id: line_id("text", 0) })
+    r.click(menu_trigger(1, r.s))
     assert r.s.bench.menu == .Some(1)
     r.key(.Up)
     assert r.s.bench.values[1] == choices[0]

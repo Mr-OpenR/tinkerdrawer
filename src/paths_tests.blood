@@ -46,3 +46,22 @@ test "only this app's own unfinished files are ever removed" {
         assert (try dir.close()).is_ok()
     }
 }
+
+test "a private file is readable, and on Windows only its owner is on its list" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let .Ok(made) = try save_private(dir.path(), "key", "txt", std.bytes.of_str("secret").view_of()) else { assert false; return }
+        let .Ok(second) = try save_private(dir.path(), "key", "txt", std.bytes.of_str("two").view_of()) else { assert false; return }
+        assert made.1 && leaf(second.0) == "key 2.txt"
+        assert ((try std.sys.Fs.read_text(made.0)).ok() ?? "") == "secret"
+        assert (try std.sys.Fs.list(dir.path())).ok().map({ move l => l.len() }) == .Some(2)
+        if std.os.target() is .Windows {
+            let ask = std.sys.command("C:\\Windows\\System32\\icacls.exe")
+            ask.args = [made.0.clone()]
+            let .Ok(got) = try std.sys.run_bytes(ask, 65536) else { assert false; return }
+            let words = std.text.from_utf8_lossy(got.stdout.view_of())
+            assert std.text.split(words, ":(").len() == 2 && !words.contains("SYSTEM")
+        }
+        assert (try dir.close()).is_ok()
+    }
+}

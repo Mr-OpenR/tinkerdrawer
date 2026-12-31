@@ -533,8 +533,8 @@ priv fn decrypt_file(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { t
     if name.ends_with(".enc") { name = name[0..name.len() - 4].clone() }
     let (stem, ending) = tinkerdrawer.paths.stem_and_ending(name)
     // Only you can read what was locked away.
-    let made = tinkerdrawer.paths.save(tinkerdrawer.paths.folder(path), stem, ending, plain.view_of(), tinkerdrawer.paths.PRIVATE)?
-    tinkerdrawer.kit.Out { files: [made] }
+    let (made, private) = tinkerdrawer.paths.save_private(tinkerdrawer.paths.folder(path), stem, ending, plain.view_of())?
+    tinkerdrawer.kit.Out { files: [made], note: if private { "" } else { tinkerdrawer.paths.NOT_PRIVATE } }
 }
 
 // MARK: redaction
@@ -979,16 +979,21 @@ pub fn openssh_private(seed: [u8], public: [u8], comment: str, check: u32) -> st
 }
 
 /// A new folder of our own in the chosen one, which only this user can open.
-priv fn new_folder(chosen: str, name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { tinkerdrawer.kit.Problem } {
+priv fn new_folder(chosen: str, name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { tinkerdrawer.kit.Problem } {
     let parent = tinkerdrawer.paths.folder_or_downloads(chosen.trim())?
     let .Ok(real) = try std.sys.Fs.resolve(parent) else { fail tinkerdrawer.kit.wrong("folder", "A folder for the keys could not be made there. Choose another folder.") }
     let keys = tinkerdrawer.paths.join(std.sys.home_dir() ?? "", ".ssh")
     let ssh = (try std.sys.Fs.resolve(keys)).ok() ?? keys
     // Windows and most Macs do not tell capitals apart in names.
-    if std.path.is_under_in(std.path.host_flavor(), std.text.lower(real), std.text.lower(ssh)) {
+    if std.text.lower(real) == std.text.lower(ssh) || std.path.is_under_in(std.path.host_flavor(), std.text.lower(real), std.text.lower(ssh)) {
         fail tinkerdrawer.kit.wrong("folder", "Choose a folder other than .ssh, so that your own keys are never at risk. Move the new keys there yourself.")
     }
-    tinkerdrawer.paths.new_folder(real, name, tinkerdrawer.paths.PRIVATE_FOLDER)?
+    let made = tinkerdrawer.paths.new_folder(real, name, tinkerdrawer.paths.PRIVATE_FOLDER)?
+    if !tinkerdrawer.paths.only_me(made) {
+        let _ = try std.sys.Fs.remove_tree(made)
+        fail tinkerdrawer.kit.wrong("folder", "That drive cannot keep a secret key private. Choose a folder on this computer's own disk.")
+    }
+    made
 }
 
 priv fn put_key_file(folder: str, name: str, ending: str, words: str, mode: u32) -> str needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {

@@ -110,7 +110,7 @@ pub fn unzip(path: str, only: str) -> tinkerdrawer.kit.Out needs { tinkerdrawer.
     let picks = [p.trim().clone() for p in std.text.split(only, ",") if !p.trim().is_empty()]
     let a = open(path)?
     let seen: Set<str> = Set.new()
-    let folders: Set<str> = Set.new()
+    let spelled: Map<str, str> = Map.new()
     let total: u64 = 0
     let packed: u64 = 0
     for e in a.entries() {
@@ -118,8 +118,15 @@ pub fn unzip(path: str, only: str) -> tinkerdrawer.kit.Out needs { tinkerdrawer.
         if unsafe_name(e.path) { fail tinkerdrawer.kit.wrong("file", "A name in that ZIP is not safe to unpack, so nothing was: ${e.path}") }
         // "A.txt" and "a.txt" are one file on Windows and on most Macs.
         let low = std.text.lower(if e.path.ends_with("/") { e.path[0..e.path.len() - 1] } else { e.path })
-        if e.path.ends_with("/") { let _ = folders.insert(low.clone()) }
-        else if !seen.insert(low.clone()) { fail tinkerdrawer.kit.wrong("file", "Two files in that ZIP differ only in capitals, so nothing was unpacked: ${e.path}") }
+        // The same goes for "Dir/a" and "dir/b": their folders would become one.
+        for i in 0..e.path.len() {
+            if e.path.byte(i) != '/' { continue }
+            let above = e.path[0..i].clone()
+            let before = (try spelled.get(std.text.lower(above))).ok()
+            if before is .Some(b) && b != above { fail tinkerdrawer.kit.wrong("file", "Two folders in that ZIP differ only in capitals, so nothing was unpacked: $above") }
+            let _ = spelled.insert(std.text.lower(above), above)
+        }
+        if !e.path.ends_with("/") && !seen.insert(low.clone()) { fail tinkerdrawer.kit.wrong("file", "Two files in that ZIP differ only in capitals, so nothing was unpacked: ${e.path}") }
         total += e.uncompressed_size
         packed += e.raw_compressed.len()
     }
@@ -133,11 +140,42 @@ pub fn unzip(path: str, only: str) -> tinkerdrawer.kit.Out needs { tinkerdrawer.
         .Ok(done) => {
             let (count, links) = done
             if count == 0 { tinkerdrawer.paths.discard(half); fail tinkerdrawer.kit.wrong(if picks.is_empty() { "file" } else { "only" }, if picks.is_empty() { "That ZIP has no files in it." } else { "Nothing in that ZIP has such a name." }) }
+            pass_on_mark(path, half)
             let made = tinkerdrawer.paths.place_folder(half, parent, stem)?
             let out = tinkerdrawer.kit.Out { answer: "$count ${if count == 1 { "file" } else { "files" }} unpacked", files: [made] }
             if links > 0 { out.note = "Links to other files were left out." }
             out
         }
+    }
+}
+
+/// Where Windows keeps a file's mark. Blood takes the colon only in Windows' own long form of a path.
+priv fn mark_path(path: str) -> str needs { std.sys.Fs } {
+    let whole = ((try std.sys.Fs.resolve(path)).ok() ?? path).replace("/", "\\")
+    let long = if whole.starts_with("\\\\?\\") { whole } else if whole.starts_with("\\\\") { "\\\\?\\UNC${whole[1..]}" } else { "\\\\?\\$whole" }
+    "$long:Zone.Identifier"
+}
+
+/// Windows and macOS mark downloads and warn before they run one. What comes out of a marked ZIP gets
+/// the same mark, or a program inside would run without that warning.
+priv fn pass_on_mark(from: str, folder: str) needs { tinkerdrawer.Machine } {
+    match std.os.target() {
+        .Windows => {
+            let .Ok(mark) = try std.sys.Fs.read(mark_path(from)) else { return }
+            let .Ok(found) = try tinkerdrawer.folders.under(folder) else { return }
+            for f in found.files { let _ = tinkerdrawer.paths.write_new(mark_path(f.path), mark.view_of(), tinkerdrawer.paths.SHARED) }
+        }
+        .MacOs => {
+            let ask = std.sys.command("/usr/bin/xattr")
+            ask.args = ["-p", "com.apple.quarantine", from.clone()]
+            let mark = try std.sys.run_bytes(ask, 4096)
+            if mark is .Ok(m) && (m.status == .Code { code: 0 }) {
+                let put = std.sys.command("/usr/bin/xattr")
+                put.args = ["-r", "-w", "com.apple.quarantine", std.text.from_utf8_lossy(m.stdout.view_of()).trim().clone(), folder.clone()]
+                let _ = try std.sys.run_bytes(put, 4096)
+            }
+        }
+        _ => {}
     }
 }
 
@@ -174,7 +212,10 @@ pub fn make(paths: [str], name: str) -> tinkerdrawer.kit.Out needs { tinkerdrawe
     let (count, before): (u64, u64) = (0, 0)
     let skipped: u64 = 0
     for path in paths {
+        // ".." and "C:\\" have no name of their own to put in the ZIP.
         let top = tinkerdrawer.paths.leaf(path)
+        if unsafe_name(top) || top == "." { top = tinkerdrawer.paths.leaf((try std.sys.Fs.resolve(path)).ok() ?? path) }
+        if unsafe_name(top) { fail tinkerdrawer.kit.wrong("files", "Choose a folder or files, not a whole drive.") }
         let (stem, ending) = tinkerdrawer.paths.stem_and_ending(top)
         let n: u64 = 2
         while !taken.insert(std.text.lower(top)) { top = if ending.is_empty() { "$stem $n" } else { "$stem $n.$ending" }; n += 1 }

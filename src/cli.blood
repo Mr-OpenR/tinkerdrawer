@@ -292,7 +292,7 @@ priv fn run_json(all: [tinkerdrawer.kit.Spec]) -> u8 needs { tinkerdrawer.Machin
     let asked = try std.json.decode<Request>(read_input())
     let .Ok(r) = asked else { say(std.json.encode(Failed { error: "That request could not be read." })); return 0 }
     let .Some(i) = tinkerdrawer.registry.find(all, r.tool) else { say(std.json.encode(Failed { error: "This tool is missing." })); return 0 }
-    match try tinkerdrawer.registry.run(all[i], entries(r.args)) {
+    match try tinkerdrawer.registry.run(all[i], whole_paths(all[i], entries(r.args))) {
         .Ok(o) => say(std.json.encode(o))
         .Err(e) => say(std.json.encode(Failed { error: e.message.clone(), field: e.field.clone() }))
     }
@@ -394,7 +394,13 @@ priv fn serve(all: [tinkerdrawer.kit.Spec]) -> u8 needs { tinkerdrawer.Machine }
 // How to connect an agent. Nothing is installed: people paste these themselves.
 
 // Folder names can hold anything, and a shell runs what is in $() or backticks unless it is quoted this way.
-pub fn quoted_in(flavor: std.path.PathFlavor, path: str) -> str { "'${path.replace("'", if flavor is .Windows { "''" } else { "'\\''" })}'" }
+pub fn quoted_in(flavor: std.path.PathFlavor, path: str) -> str {
+    if !(flavor is .Windows) { return "'${path.replace("'", "'\\''")}'" }
+    // PowerShell also ends a quoted text at any of the curly quotes.
+    let out = path.clone()
+    for q in ["'", "‘", "’", "‚", "‛"] { out = out.replace(q, "$q$q") }
+    "'$out'"
+}
 
 pub fn claude_command(program: str) -> str { "claude mcp add --scope user tinkerdrawer -- ${quoted_in(std.path.host_flavor(), program)} mcp" }
 

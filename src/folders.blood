@@ -198,8 +198,8 @@ pub fn copies(paths: [str], names: [str]) -> tinkerdrawer.kit.Out needs { tinker
     let half = tinkerdrawer.paths.temp(parent)?
     if (try std.sys.Fs.create_dir_mode(half, 493)).is_err() { fail tinkerdrawer.kit.problem(tinkerdrawer.paths.CANNOT_SAVE) }
     for i in 0..paths.len() {
-        // The folder is new and the names differ, so there is nothing here to replace.
-        if (try std.sys.Fs.copy_file(paths[i], tinkerdrawer.paths.join(half, names[i]))).is_err() {
+        // The names differ, but a Mac may still store two of them as one. That fails instead of replacing.
+        if (try std.sys.Fs.copy_file_with(paths[i], tinkerdrawer.paths.join(half, names[i]), std.sys.CopyOptions { overwrite: .FailIfExists })).is_err() {
             tinkerdrawer.paths.discard(half)
             fail tinkerdrawer.kit.wrong("files", "\"${tinkerdrawer.paths.leaf(paths[i])}\" could not be copied. Check that it is a file and that the disk is not full.")
         }
