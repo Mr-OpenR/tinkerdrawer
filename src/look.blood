@@ -1,0 +1,166 @@
+/// The look every page shares: dark slate and paper with brass, like the front of a chest of
+/// small drawers.
+namespace tinkerdrawer.app
+
+priv const EDGE: f32 = 5.0
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn palette(theme: ui.tokens.Theme) -> ui.Theme {
+    match theme {
+        .Dark => ui.Theme { bg: rgb(0x14181d), surface: rgb(0x1d232a), border: rgb(0x343d47), text: rgb(0xf0ede6), muted: rgb(0xaab2bb), subtle: rgb(0x8d97a2), accent: rgb(0xe0a93f) }
+        .Light => ui.Theme { bg: rgb(0xf5f3ee), surface: rgb(0xfffefb), border: rgb(0xd3cec3), text: rgb(0x1a1e23), muted: rgb(0x50575f), subtle: rgb(0x666d75), accent: rgb(0x7d5200) }
+    }
+}
+
+/// Text on the accent: dark on bright brass, light on the deep brass of the light look.
+priv fn on_accent(theme: ui.tokens.Theme) -> ui.Color { if theme is .Dark { rgb(0x1b1405) } else { rgb(0xffffff) } }
+
+priv fn title_ink(mut v: ui.View<Msg>, t: ui.Theme, size: f32) -> ui.StyleId { ink(mut v, t.text, size, ui.FACE_SEMIBOLD) }
+
+/// Slanted lines that fill the space beside a title.
+priv fn hatch(w: f32, h: f32, t: ui.Theme, mut v: ui.View<Msg>) {
+    v.canvas_static("hatch", ui.Size { w, h }) { mut c =>
+        c.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+        let x: f32 = 0.0 - h
+        while x < w {
+            c.line(ui.canvas.Pt.new(x, h), ui.canvas.Pt.new(x + h, 0.0), ui.canvas.StrokeStyle { width: 1.0, ink: t.border })
+            x += 6.0
+        }
+    }
+    v.decorative()
+}
+
+/// `ui.kit.button` in this app's colors.
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, spec: ui.kit.ButtonStyle, theme: ui.tokens.Theme, move msg: Msg) {
+    let t = palette(theme)
+    let m = spec.size.metrics()
+    let (bg, over, down, fg, border) = match spec.kind {
+        .Primary => (t.accent, ui.Color.over_srgb(t.accent, on_accent(theme), 0.12), ui.Color.over_srgb(t.accent, on_accent(theme), 0.24), on_accent(theme), ui.Color.clear())
+        .Secondary => (t.surface, ui.Color.over_srgb(t.surface, t.text, 0.08), ui.Color.over_srgb(t.surface, t.text, 0.16), t.text, ui.Color.over_srgb(t.border, t.text, 0.14))
+        .Ghost => (ui.Color.clear(), t.text.with_alpha(0.08), t.text.with_alpha(0.16), t.text, ui.Color.clear())
+        .Danger => (ui.Color.clear(), t.accent.with_alpha(0.14), t.accent.with_alpha(0.24), t.accent, t.accent)
+    }
+    let w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+    let font = ui.Font.aligned(m.font_pt, ui.FACE_MEDIUM, .Center)
+    if spec.disabled {
+        let _ = move msg
+        let box = v.style(ui.Style { bg: .Some(bg), border: .Some(border), border_w: 1.0, radius: EDGE, pad: m.pad, opacity: 0.45 })
+        v.row(key, ui.Box { style: box, w, h: .Fixed(m.h), align: .Center }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, w, .Hug, v.style(ui.Style { font, color: .Some(fg) }))
+        }
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font, bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(down), color: .Some(fg)
+        border: .Some(border), border_w: 1.0, radius: EDGE, pad: m.pad, focus_for: id
+    })
+    v.button_box(key, label, w, .Fixed(m.h), st, move msg)
+}
+
+/// A row of tabs with a brass line under the chosen one. Works like `ui.kit.segments`.
+priv fn segments(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, theme: ui.tokens.Theme, pick: |u64| -> Msg) {
+    let t = palette(theme)
+    let w = width / labels.len().to_f32()
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(30.0) }) { mut v =>
+        v.col("rail", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.spacer("above", .Fill, .Fill)
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
+        }
+        v.row("items", ui.Box.fill()) { mut v =>
+            for i in 0..labels.len() {
+                v.stack("tab$i", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                    let id = v.scope_id().child(labels[i])
+                    let st = v.style(ui.Style {
+                        font: ui.Font.aligned(12.0, if i == choice { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center), focus_for: id
+                        bg: .Some(if i == choice { t.accent.with_alpha(0.10) } else { ui.Color.clear() }), hover_bg: .Some(t.text.with_alpha(0.07))
+                        color: .Some(if i == choice { t.text } else { t.muted })
+                    })
+                    v.button_box(labels[i], labels[i], .Fill, .Fill, st, pick(i))
+                    v.describe(if i == choice { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if i == choice {
+                        v.col("under", ui.Box.fill()) { mut v =>
+                            v.decorative()
+                            v.spacer("above", .Fill, .Fill)
+                            v.rect("mark", ui.Box { h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(t.accent) }) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two letters for a tool, like the label on a drawer: "CSV to JSON" is CJ, "Loan" is Lo.
+pub fn letters(name: str) -> str {
+    let words = [w.clone() for w in std.text.split_whitespace(name) if !SMALL.contains(" ${std.text.lower(w)} ")]
+    if words.is_empty() { return "?" }
+    let first = [c for c in words[0].chars()]
+    let out = ""
+    std.text.push_scalar(mut out, first[0])
+    if words.len() > 1 { for c in words[1].chars() { std.text.push_scalar(mut out, c); break } ; return std.text.upper(out) }
+    out = std.text.upper(out)
+    if first.len() > 1 { std.text.push_scalar(mut out, first[1]) }
+    out
+}
+
+priv const SMALL: str = " a an and the to of for from in on or & "
+
+/// Four metals, so that neighbours are easy to tell apart. Each tool keeps its own.
+priv fn metal(id: str, theme: ui.tokens.Theme) -> (u32, u32) {
+    let n: u64 = 7
+    for i in 0..id.len() { n = (n * 31 + id.byte(i).to_u64()) % 1_000_003 }
+    let dark: [(u32, u32); 4] = [(0x3a2f18, 0xf0c573), (0x22343d, 0x9fd0e0), (0x2c3527, 0xb9d3a0), (0x3b2a26, 0xeab09c)]
+    let light: [(u32, u32); 4] = [(0xf3e4c2, 0x664300), (0xd7e7ed, 0x1c4a5a), (0xe0ead5, 0x34501f), (0xf3ddd5, 0x79341f)]
+    if theme is .Dark { dark[n % 4] } else { light[n % 4] }
+}
+
+priv fn tile(name: str, id: str, side: f32, theme: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    let (back, front) = metal(id, theme)
+    let box = v.style(ui.Style { bg: .Some(rgb(back)), border: .Some(rgb(front).with_alpha(0.35)), border_w: 1.0, radius: EDGE })
+    let mark = v.style(ui.Style { color: .Some(rgb(front)), font: ui.Font.aligned(side * 0.4, ui.FACE_SEMIBOLD, .Center) })
+    v.row("tile", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.text_box("letters", letters(name), .Fill, .Hug, mark)
+        v.decorative()
+    }
+}
+
+/// A little chest of drawers.
+priv fn chest(t: ui.Theme, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(t.accent), radius: 4.0, pad: ui.Insets.all(3.0) })
+    let front = v.style(ui.Style { bg: .Some(t.surface), radius: 1.5 })
+    let knob = v.style(ui.Style { bg: .Some(t.accent), radius: 1.5 })
+    v.col("chest", ui.Box { w: .Fixed(26.0), h: .Fixed(28.0), gap: 2.0, style: frame }) { mut v =>
+        v.decorative()
+        for i in 0..3u64 {
+            v.row("drawer$i", ui.Box { h: .Fill, align: .Center, justify: .Center, style: front }) { mut v => v.rect("knob", ui.Box { w: .Fixed(6.0), h: .Fixed(2.5), style: knob }) }
+        }
+    }
+}
+
+/// A switch with its label in front.
+priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg, theme: ui.tokens.Theme) {
+    let t = palette(theme)
+    v.stack(key, ui.Box { h: .Fixed(36.0) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let words = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.05)), color: .Some(t.text)
+            radius: EDGE, pad: ui.Insets { left: 6.0, top: 9.0, right: 44.0, bottom: 9.0, specified: true }, focus_for: id
+        })
+        v.button_box("action", label, .Fill, .Fill, words, move msg)
+        v.describe_switch(on)
+        v.row("track", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            let track = v.style(ui.Style { bg: .Some(if on { t.accent } else { t.bg }), border: .Some(if on { t.accent } else { t.subtle }), border_w: 1.0, corners: .Capsule, pad: ui.Insets.all(3.0) })
+            let knob = v.style(ui.Style { bg: .Some(if on { on_accent(theme) } else { t.muted }), corners: .Capsule })
+            v.row("box", ui.Box { w: .Fixed(32.0), h: .Fixed(18.0), align: .Center, style: track }) { mut v =>
+                if on { v.spacer("push", .Fill, .Fixed(1.0)) }
+                v.rect("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: knob })
+            }
+        }
+    }
+}

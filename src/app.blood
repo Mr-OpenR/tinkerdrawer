@@ -1,0 +1,185 @@
+/// The window's state and messages. It touches nothing outside itself: `State.todo` lists what the
+/// main loop has to do after each turn.
+namespace tinkerdrawer.app
+
+@derive(Copy, Eq, Show)
+pub enum Win { Main }
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    Home
+    Group(tinkerdrawer.kit.Group)
+    /// The tool in `State.bench`.
+    Bench
+    /// A tool with a page of its own.
+    Studio(tinkerdrawer.kit.Page)
+    Settings
+}
+
+pub struct Todo {
+    pub quit: bool = false
+    pub save: bool = false
+    pub password: bool = false
+    pub qr: bool = false
+    pub copy_qr: bool = false
+    pub save_qr: bool = false
+    pub copy: Option<str> = .None
+    /// Like `copy`, for what no clipboard history should keep.
+    pub copy_secret: Option<str> = .None
+    pub bench: Vec<BenchJob> = []
+}
+
+pub struct State {
+    pub all: Vec<tinkerdrawer.kit.Spec>
+    pub bench: Bench = Bench {}
+    /// Where this program is, for people who connect an agent to it.
+    pub program: str = ""
+    /// Whether this system has a window for choosing files.
+    pub picker: bool = true
+    pub prefs: tinkerdrawer.settings.Settings = tinkerdrawer.settings.Settings {}
+    pub page: Page = .Home
+    pub query: str = ""
+    pub answer: Option<Answer> = .None
+    pub selected: u64 = 0
+    pub notice: str = ""
+    pub toast: str = ""
+    pub toasts: u64 = 0
+    pub password: str = ""
+    pub password_options: tinkerdrawer.passwords.Options = tinkerdrawer.passwords.Options {}
+    pub qr_text: str = ""
+    pub qr_image: Option<ui.ImageId> = .None
+    pub qr_problem: str = ""
+    pub unit_kind: tinkerdrawer.units.Kind = .Length
+    pub unit_from: u64 = 0
+    pub unit_amount: str = "1"
+    pub window: ui.Size = ui.Size { w: 980.0, h: 680.0 }
+    /// The window's handle, for reading the clipboard when something is pasted.
+    pub host: u64 = 0
+    pub todo: Todo = Todo {}
+}
+
+pub fn State.new(prefs: tinkerdrawer.settings.Settings) -> State { State { all: tinkerdrawer.registry.all(), prefs } }
+
+pub enum Msg {
+    Escape
+    Quit
+    Changed { w: f32, h: f32 }
+    Show(Page)
+    Search(str)
+    Move(i64)
+    Return
+    Copy(str)
+    NewPassword
+    CopyPassword
+    PasswordLength(u64)
+    Capitals
+    Numbers
+    Symbols
+    QrText(str)
+    CopyQr
+    SaveQr
+    UnitKind(u64)
+    UnitFrom(u64)
+    UnitAmount(str)
+    SetLook(tinkerdrawer.settings.Look)
+    Toast(str)
+    ToastDone(u64)
+    Bench(BenchMsg)
+}
+
+pub fn search_id() -> ui.Id { ui.key("window").child("root").child("content").child("search").child("input") }
+
+/// Indexes into `s.all` that Home lists, best first.
+pub fn shown(s: State) -> Vec<u64> { if s.query.trim().is_empty() { [] } else { tinkerdrawer.kit.search(s.all, s.query) } }
+
+priv fn go(mut s: State, page: Page) {
+    if s.page == .Bench && page != .Bench { drop_work(mut s) }
+    s.page = page
+    s.notice = ""
+    if page == .Studio(.Passwords) && s.password.is_empty() { s.todo.password = true }
+}
+
+priv fn set_query(mut s: State, text: str) {
+    s.query = text.clone()
+    s.selected = 0
+    s.notice = ""
+    s.answer = answer(text)
+    match s.answer {
+        .Some(.Password(o)) => { s.password_options = o; s.password = ""; s.todo.password = true }
+        .Some(.Qr(t)) => { s.qr_text = t.clone(); s.todo.qr = true }
+        _ => {}
+    }
+}
+
+/// Return does the obvious thing with the answer, or opens the selected tool.
+priv fn press_return(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    match s.answer {
+        .Some(.Units(a)) => s.todo.copy = .Some(a.result.clone())
+        .Some(.Password(_)) => s.todo.copy_secret = .Some(s.password.clone())
+        .Some(.Qr(_)) => s.todo.copy_qr = true
+        .None => {
+            let list = shown(s)
+            if s.selected < list.len() { open_tool(mut s, list[s.selected], mut cmds) }
+        }
+    }
+}
+
+/// One step back: a menu, then the tool, then its category, then the search, never the window.
+priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.notice = ""
+    if s.page == .Bench && s.bench.menu.is_some() { s.bench.menu = .None; return }
+    if s.page == .Home { if !s.query.is_empty() { set_query(mut s, "") } }
+    else if s.page == .Bench || s.page is .Studio(_) { go(mut s, s.bench.back) }
+    else { go(mut s, .Home) }
+    if s.page == .Home { cmds.focus(search_id()) }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Escape => back(mut s, mut cmds)
+        .Quit => s.todo.quit = true
+        .Changed { w, h } => s.window = ui.Size { w, h }
+        .Bench(m) => update_bench(mut s, move m, mut cmds)
+        .Show(page) => {
+            if page is .Studio(_) { s.bench.back = .Home }
+            go(mut s, page)
+            if page == .Home { cmds.focus(search_id()) }
+        }
+        .Search(text) => set_query(mut s, text)
+        .Move(by) => {
+            let last = shown(s).len().to_i64() - 1
+            s.selected = std.num.max<i64>(0, std.num.min<i64>(last, s.selected.to_i64() + by)).to_u64()
+        }
+        .Return => press_return(mut s, mut cmds)
+        .Copy(text) => s.todo.copy = .Some(text)
+        .CopyPassword => s.todo.copy_secret = .Some(s.password.clone())
+        .NewPassword => s.todo.password = true
+        .PasswordLength(n) => {
+            if n != s.password_options.length { s.todo.password = true }
+            s.password_options.length = n
+        }
+        .Capitals => { s.password_options.capitals = !s.password_options.capitals; s.todo.password = true }
+        .Numbers => { s.password_options.numbers = !s.password_options.numbers; s.todo.password = true }
+        .Symbols => { s.password_options.symbols = !s.password_options.symbols; s.todo.password = true }
+        .QrText(text) => { s.qr_text = text; s.todo.qr = true }
+        .CopyQr => s.todo.copy_qr = true
+        .SaveQr => s.todo.save_qr = true
+        .UnitKind(i) => { s.unit_kind = UNIT_KINDS[i]; s.unit_from = 0 }
+        .UnitFrom(i) => s.unit_from = i
+        .UnitAmount(text) => s.unit_amount = text
+        .SetLook(look) => {
+            s.prefs.look = look
+            s.todo.save = true
+        }
+        .Toast(text) => {
+            s.toast = text
+            s.toasts += 1
+            cmds.after(std.time.millis(1800), .ToastDone(s.toasts))
+        }
+        .ToastDone(n) => if n == s.toasts { s.toast = "" }
+    }
+}
+
+pub const UNIT_KINDS: [tinkerdrawer.units.Kind; 6] = [.Length, .Weight, .Temperature, .Volume, .Speed, .Data]
+
+pub fn files_title(files: [str]) -> str { if files.len() == 1 { tinkerdrawer.paths.leaf(files[0]) } else { "${files.len()} files" } }

@@ -1,0 +1,89 @@
+/// Runs one tool at a time in a second copy of this program, so that a slow tool never freezes the
+/// window and Cancel can stop it at once.
+namespace tinkerdrawer.work
+
+pub struct Work {
+    pub token: u64 = 0
+    priv child: Option<std.sys.IoChild> = .None
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv err: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Work.new() -> Work { Work {} }
+
+priv fn hold(mut w: Work, move c: std.sys.IoChild) needs { std.sys.Process } {
+    let old = std.mem.replace(mut w.child, .Some(move c))
+    if move old is .Some(left) { left.abort() }
+}
+
+/// Everything there is to read right now. False once the other end is closed.
+priv fn drain(mut c: std.sys.IoChild, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> bool {
+    let open = true
+    loop {
+        match try c.read_stdout_within(mut out, 0) {
+            .Ok(0) => { open = false; break }
+            .Ok(_) => {}
+            .Err(e) => { open = e.kind == .TimedOut || e.kind == .WouldBlock; break }
+        }
+    }
+    loop { match try c.read_stderr_within(mut err, 0) { .Ok(0) => break, .Ok(_) => {}, .Err(_) => break } }
+    open
+}
+
+/// Stops what is running and removes what it left half done.
+pub fn stop(mut w: Work) needs { std.sys.Process, std.sys.Fs } {
+    let old = std.mem.replace(mut w.child, .None)
+    if move old is .Some(c) {
+        let child = move c
+        let _ = drain(mut child, mut w.out, mut w.err)
+        child.abort()
+        for line in std.text.split(std.text.from_utf8_lossy(w.err.view_of()), "\n") { tinkerdrawer.paths.discard(line.trim()) }
+    }
+    w.out = std.bytes.Bytes.new()
+    w.err = std.bytes.Bytes.new()
+}
+
+/// Hands a request to a new copy of `program`. False when it could not be started.
+pub fn start(mut w: Work, program: str, token: u64, request: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    stop(mut w)
+    let cmd = std.sys.command(program)
+    cmd.args = ["run-json"]
+    let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars() if !v.0.is_empty() && !v.0.starts_with("=") && v.0 != tinkerdrawer.paths.CHILD]
+    env.push("${tinkerdrawer.paths.CHILD}=1")
+    cmd.env = .Some(env)
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    match move made {
+        .Err(_) => false
+        .Ok(c) => {
+            let child = move c
+            let sent = try child.write_all(std.bytes.of_str(request).view_of())
+            if sent.is_err() { child.abort(); return false }
+            child.close_stdin()
+            w.token = token
+            hold(mut w, move child)
+            true
+        }
+    }
+}
+
+/// The answer, once it is complete.
+pub fn poll(mut w: Work) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let held = std.mem.replace(mut w.child, .None)
+    if move held is .Some(c) {
+        let child = move c
+        if drain(mut child, mut w.out, mut w.err) { hold(mut w, move child); return .None }
+        let _ = try child.close_exit()
+        let words = std.text.from_utf8_lossy(w.out.view_of())
+        w.out = std.bytes.Bytes.new()
+        w.err = std.bytes.Bytes.new()
+        return .Some(words)
+    }
+    .None
+}
+
+/// Stops everything, for good.
+pub fn close(move w: Work) needs { std.sys.Process, std.sys.Fs } {
+    stop(mut w)
+    let Work { token: _, child, out: _, err: _ } = move w
+    if move child is .Some(c) { c.abort() }
+}

@@ -1,0 +1,19 @@
+/// The app's own C code, for the window alone.
+namespace tinkerdrawer.native
+
+pub extern service Native {
+    @target(os = "macos", os = "windows")
+    fn copy_secret(text: [u8]) -> u32 = "tinker_copy_secret"
+
+    @target(os = "windows")
+    fn steady_drawing() = "tinker_steady_drawing"
+}
+
+/// Copies text that clipboard managers and the clipboard history should not keep. Linux has no way
+/// to ask for that, so there it is copied like any other text.
+pub fn copy_secret(host: u64, text: str) -> bool needs { Native, ui.WindowHost } {
+    match std.os.target() {
+        .Windows | .MacOs => Native.copy_secret(std.bytes.of_str(text).view_of()) == 1
+        _ => ui.engine.host_clipboard_write(host, text)
+    }
+}

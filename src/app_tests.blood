@@ -1,0 +1,270 @@
+namespace tinkerdrawer.app
+
+priv struct Rig { s: State, w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+priv fn rig() -> Rig {
+    let r = Rig { s: State.new(tinkerdrawer.settings.Settings {}), w: ui.Scene.open<Msg>(1024, 980.0, 680.0), sh: ui.FakeShell {} }
+    r.frame()
+    r
+}
+
+priv fn Rig.frame(mut r: Rig) { let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw) }
+
+priv fn Rig.input(mut r: Rig, move ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, draw) { mut s, move msg, move cmds =>
+        update(mut s, move msg, mut cmds)
+        move cmds
+    }
+    r.frame()
+}
+
+priv fn Rig.send(mut r: Rig, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.s, move msg, mut cmds)
+    r.w.invalidate()
+    r.frame()
+}
+
+priv fn Rig.key(mut r: Rig, key: ui.KeyIn) { r.input(.Key { key }) }
+
+priv fn Rig.type(mut r: Rig, at: ui.Id, text: str) {
+    r.input(.Focus { id: at })
+    r.input(.Commit { text: text.clone() })
+}
+
+priv fn Rig.open(mut r: Rig, id: str) { r.send(.Bench(.Open(tinkerdrawer.registry.find(r.s.all, id) ?? 9999))) }
+
+priv fn runs(s: State) -> u64 {
+    let n: u64 = 0
+    for job in s.todo.bench { if job is .Run { .. } { n += 1 } }
+    n
+}
+
+test "typing a conversion and pressing Return copies the result" {
+    let r = rig()
+    r.type(search_id(), "20 miles in km")
+    r.key(.Enter)
+    assert r.s.todo.copy == .Some("32.19 kilometers")
+}
+
+test "a typed password and a typed QR code do their own thing on Return" {
+    let r = rig()
+    r.type(search_id(), "password 24")
+    assert r.s.todo.password && r.s.password_options.length == 24
+    r.s.password = "made-by-main"
+    r.key(.Enter)
+    assert r.s.todo.copy_secret == .Some("made-by-main") && r.s.todo.copy == .None
+    r.send(.Search("qr apple.com"))
+    assert r.s.todo.qr && r.s.qr_text == "https://apple.com"
+    r.send(.Return)
+    assert r.s.todo.copy_qr
+}
+
+test "an old answer goes away when the text changes" {
+    let r = rig()
+    r.type(search_id(), "72 f")
+    assert r.s.answer.is_some()
+    r.send(.Search("72 fa"))
+    assert r.s.answer.is_none()
+}
+
+test "arrow keys and Return open a tool from the search box" {
+    let r = rig()
+    r.type(search_id(), "a")
+    let list = shown(r.s)
+    assert list.len() > 1
+    r.key(.Down)
+    r.key(.Enter)
+    match r.s.all[list[1]].opens {
+        .Some(id) => assert r.s.page == .Studio(id)
+        .None => assert r.s.page == .Bench && r.s.bench.tool == list[1]
+    }
+}
+
+test "Escape goes back one step at a time" {
+    let r = rig()
+    r.send(.Search("units"))
+    r.send(.Show(.Settings))
+    r.key(.Escape)
+    assert r.s.page == .Home && r.s.query == "units"
+    r.key(.Escape)
+    assert r.s.query.is_empty()
+    r.send(.Show(.Group(.Numbers)))
+    for id in ["unit-converter", "tip"] {
+        r.open(id)
+        assert r.s.page == (if id == "tip" { Page.Bench } else { Page.Studio(.Units) })
+        r.key(.Escape)
+        assert r.s.page == .Group(.Numbers)
+    }
+    r.key(.Escape)
+    assert r.s.page == .Home
+}
+
+test "opening the password maker makes one, and coming back keeps it" {
+    let r = rig()
+    r.send(.Show(.Studio(.Passwords)))
+    assert r.s.todo.password
+    r.s.todo = Todo {}
+    r.s.password = "keep-me"
+    r.send(.Show(.Home))
+    r.send(.Show(.Studio(.Passwords)))
+    assert !r.s.todo.password
+}
+
+test "changing the kind of unit starts from a unit that exists" {
+    let r = rig()
+    r.send(.Show(.Studio(.Units)))
+    for i in 0..UNIT_KINDS.len() {
+        r.send(.UnitFrom(tinkerdrawer.units.units(r.s.unit_kind).len() - 1))
+        r.send(.UnitKind(i))
+        assert r.s.unit_from == 0
+    }
+    r.send(.UnitAmount("abc"))
+}
+
+test "only the newest Copied message hides itself, and a new look is saved" {
+    let r = rig()
+    r.send(.Toast("Copied"))
+    r.send(.Toast("Copied again"))
+    r.send(.ToastDone(1))
+    assert r.s.toast == "Copied again"
+    r.send(.ToastDone(2))
+    assert r.s.toast.is_empty()
+    r.send(.SetLook(.Light))
+    assert r.s.todo.save && r.s.prefs.look == .Light
+}
+
+test "an instant tool answers at once and after every change; one with a button waits for it" {
+    let r = rig()
+    r.open("tip")
+    assert runs(r.s) == 1
+    r.send(.Bench(.Set { at: 0, text: "80" }))
+    r.send(.Bench(.Set { at: 0, text: "80" }))
+    assert runs(r.s) == 2
+    r.s.todo = Todo {}
+    r.open("dice")
+    r.send(.Bench(.Set { at: 0, text: "4" }))
+    assert runs(r.s) == 0
+    r.send(.Bench(.Go))
+    r.send(.Bench(.Go))
+    assert runs(r.s) == 1 && r.s.bench.busy
+}
+
+test "only the newest answer counts, and a cancelled one never shows up" {
+    let r = rig()
+    r.open("dice")
+    r.send(.Bench(.Go))
+    let first = r.s.bench.token
+    r.send(.Bench(.Cancel))
+    r.send(.Bench(.Done { token: first, json: "{\"answer\":\"7\"}" }))
+    assert r.s.bench.out.is_none() && !r.s.bench.busy
+    r.send(.Bench(.Go))
+    r.send(.Bench(.Done { token: r.s.bench.token, json: "{\"answer\":\"9\",\"secret\":true}" }))
+    r.send(.Bench(.Copy))
+    assert r.s.bench.out is .Some(o) && o.answer == "9" && r.s.todo.copy_secret == .Some("9") && r.s.todo.copy == .None
+}
+
+test "leaving a page stops the tool that is running there" {
+    let r = rig()
+    r.open("dice")
+    r.send(.Bench(.Go))
+    r.send(.Show(.Home))
+    assert !r.s.bench.busy && r.s.todo.bench.len() == 2 && r.s.todo.bench[1] is .Cancel
+}
+
+test "a mistake or a broken answer is shown in place of the old one" {
+    let r = rig()
+    r.open("tip")
+    r.send(.Bench(.Done { token: r.s.bench.token, json: "{\"answer\":\"1\"}" }))
+    r.send(.Bench(.Set { at: 0, text: "x" }))
+    r.send(.Bench(.Done { token: r.s.bench.token, json: "{\"error\":\"Bill has to be a number.\",\"field\":\"bill\"}" }))
+    assert r.s.bench.out.is_none() && r.s.bench.wrong == "bill" && !waiting(r.s)
+    r.send(.Bench(.Set { at: 0, text: "5" }))
+    r.send(.Bench(.Done { token: r.s.bench.token, json: "" }))
+    assert !r.s.bench.busy && !r.s.bench.problem.is_empty()
+}
+
+test "text is typed, split and joined line by line, and a paste keeps its lines" {
+    let r = rig()
+    r.open("word-count")
+    let at = areas(spec(r.s))[0]
+    let key = spec(r.s).fields[at].key.clone()
+    r.s.bench.values[at] = ""
+    r.w.invalidate()
+    r.frame()
+    r.type(line_id(key, 0), "one")
+    r.key(.Enter)
+    r.input(.Commit { text: "two" })
+    assert r.s.bench.values[at] == "one\ntwo"
+    r.key(.Enter)
+    assert r.s.bench.values[at] == "one\ntwo\n"
+    r.key(.Backspace)
+    assert r.s.bench.values[at] == "one\ntwo"
+    r.send(.Bench(.Line { at, row: 1, text: "twoa b", clip: "a\r\nb" }))
+    assert r.s.bench.values[at] == "one\ntwoa\nb"
+    r.send(.Bench(.Pasted { at, text: "c\r\nd" }))
+    assert r.s.bench.values[at] == "one\ntwoa\nb\nc\nd"
+}
+
+test "paths join the ones that are there, without quotes" {
+    let r = rig()
+    r.open("zip-files")
+    r.send(.Bench(.Pasted { at: 0, text: "/a\r\n\"/b c\"\n" }))
+    r.send(.Bench(.Pasted { at: 0, text: "/a\n/d" }))
+    assert r.s.bench.values[0] == "/a\n/b c\n/d"
+    assert unquoted(" \"C:\\x y\" ") == "C:\\x y" && unquoted("\"") == "\""
+}
+
+test "the popular tools exist, and every tool has two letters" {
+    let r = rig()
+    for id in POPULAR { assert tinkerdrawer.registry.find(r.s.all, id).is_some() }
+    for tool in r.s.all { assert !letters(tool.name).is_empty() && letters(tool.name) != "?" }
+    assert letters("CSV to JSON") == "CJ" && letters("Loan") == "Lo"
+}
+
+priv fn untidy(mut r: Rig, name: str) -> bool {
+    let found = ui.lint_layout(r.w, ui.LayoutLintConfig {})
+    for f in found { dbg("$name: ${f.detail}") }
+    !found.is_empty()
+}
+
+test "nothing is cut off or overlapping on the pages at the smallest window size" {
+    for page in [Page.Home, Page.Group(.Text), Page.Group(.Numbers), Page.Settings, Page.Studio(.Passwords), Page.Studio(.Qr), Page.Studio(.Units)] {
+        let r = rig()
+        r.input(.Resize { width: 860.0, height: 560.0 })
+        r.send(.Changed { w: 860.0, h: 560.0 })
+        r.s.password = "hT7#qRwm4KzPx_9vNd2=EbYshT7#qRwm4KzPx_9vNd2=EbYshT7#qRwm4KzPx_9v"
+        r.send(.Show(page))
+        assert !untidy(mut r, "page")
+    }
+}
+
+test "nothing is cut off on any tool's page at the smallest window size" {
+    let r = rig()
+    r.input(.Resize { width: 860.0, height: 560.0 })
+    r.send(.Changed { w: 860.0, h: 560.0 })
+    let bad: u64 = 0
+    for i in 0..r.s.all.len() {
+        r.send(.Bench(.Open(i)))
+        if untidy(mut r, r.s.all[i].id.clone()) { bad += 1 }
+    }
+    assert bad == 0
+}
+
+test "arrow keys change the choice in an open menu, and Return closes it" {
+    let r = rig()
+    r.open("change-case")
+    let choices = spec(r.s).fields[1].choices.clone()
+    r.input(.Focus { id: menu_trigger(1, r.s) })
+    r.key(.Enter)
+    assert r.s.bench.menu == .Some(1)
+    r.key(.Up)
+    assert r.s.bench.values[1] == choices[0]
+    r.key(.Down)
+    r.key(.Down)
+    assert r.s.bench.values[1] == choices[2] && r.s.bench.menu == .Some(1)
+    r.key(.Enter)
+    assert r.s.bench.menu == .None && r.s.bench.values[1] == choices[2]
+}
+
+priv fn menu_trigger(at: u64, s: State) -> ui.Id { field_id(spec(s).fields[at].key).child("trigger").child("action") }

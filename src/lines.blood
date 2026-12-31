@@ -1,0 +1,60 @@
+/// Editing text of many lines through fields that each hold one. A field turns line ends and tabs
+/// into spaces when it takes a paste, so the real text has to be put back.
+namespace tinkerdrawer.lines
+
+/// Lines a text box shows as fields. All of a longer text is still used.
+pub const SHOWN: u64 = 200
+
+pub fn of(text: str) -> Vec<str> { [l.clone() for l in std.text.split(text, "\n")] }
+
+/// The way a field shows some text. One line end or tab is one space.
+pub fn flat(text: str) -> str { ui.field_single_line(text) }
+
+/// How many bytes at the start are the same.
+priv fn common(a: str, b: str) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    let i: u64 = 0
+    while i < n && a.byte(i) == b.byte(i) { i += 1 }
+    while !(a.is_char_boundary(i) && b.is_char_boundary(i)) { i -= 1 }
+    i
+}
+
+/// True when more came in at once than a key types, so the clipboard is worth a look.
+pub fn pasted(old: str, typed: str) -> bool { typed != flat(old) && typed.len() > 1 }
+
+/// The line `old` after its field sent `typed`. Tabs that were there stay tabs, and a paste gets the
+/// line ends back that `clip`, the clipboard, has.
+pub fn edited(old: str, typed: str, clip: str) -> str {
+    let before = flat(old)
+    let kept = if before.len() == old.len() { old.clone() } else { before.clone() }
+    let real = clip.replace("\r\n", "\n").replace("\r", "\n")
+    let paste = flat(real)
+    let start = common(before, typed)
+    if paste.len() > 1 && paste != real && !paste.trim().is_empty() && typed.len() >= paste.len() && before.len() + paste.len() >= typed.len() {
+        let gone = before.len() + paste.len() - typed.len()
+        for i in 0..=start {
+            if i + gone > before.len() { break }
+            if !typed.is_char_boundary(i) || !typed.is_char_boundary(i + paste.len()) || !before.is_char_boundary(i + gone) { continue }
+            if typed[i..i + paste.len()] == paste && before[i + gone..] == typed[i + paste.len()..] { return "${kept[0..i]}$real${kept[i + gone..]}" }
+        }
+    }
+    // Only the middle changed; both ends keep what they had.
+    let end: u64 = 0
+    while end < before.len() - start && end < typed.len() - start && before.byte(before.len() - 1 - end) == typed.byte(typed.len() - 1 - end) { end += 1 }
+    while !typed.is_char_boundary(typed.len() - end) || !before.is_char_boundary(before.len() - end) { end -= 1 }
+    "${kept[0..start]}${typed[start..typed.len() - end]}${kept[kept.len() - end..]}"
+}
+
+/// The whole text with one line changed, which may have become several.
+pub fn put(text: str, row: u64, line: str) -> str {
+    let all = of(text)
+    if row >= all.len() { return text.clone() }
+    all[row] = line.clone()
+    std.text.join(all, "\n")
+}
+
+/// The whole text without one line.
+pub fn drop(text: str, row: u64) -> str {
+    let all = of(text)
+    std.text.join([all[i].clone() for i in 0..all.len() if i != row], "\n")
+}

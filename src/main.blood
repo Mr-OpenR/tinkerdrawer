@@ -6,5 +6,14 @@ namespace tinkerdrawer
 pub layer Machine = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live }
 
 pub fn main() -> u8 {
-    provide { Machine } { tinkerdrawer.cli.main(std.os.args()) }
+    provide { Machine } {
+        let words = std.os.args()
+        // Finder on older Macs passes a process number.
+        if !words.is_empty() && !words[0].starts_with("-psn") { return tinkerdrawer.cli.main(words) }
+        provide { tinkerdrawer.native.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            let code = tinkerdrawer.window.run()
+            if code == 2 { std.sys.Stdio.eprintln("The window could not be opened. \"tinkerdrawer help\" shows how to use the tools as commands.") }
+            code
+        }
+    }
 }

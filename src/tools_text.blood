@@ -123,7 +123,7 @@ priv fn search_specs(mut out: Vec<tinkerdrawer.kit.Spec>) {
         pasted("The cat sat with another cat."),
         tinkerdrawer.kit.line("find", "Find", "cat").maybe(),
         tinkerdrawer.kit.line("replace", "Replace with", "dog").maybe(),
-        tinkerdrawer.kit.switch("regex", "Find is a pattern (regular expression)"),
+        tinkerdrawer.kit.switch("regex", "Find is a pattern (regex)"),
         tinkerdrawer.kit.switch("nocase", "Ignore capitals", true),
         tinkerdrawer.kit.switch("words", "Whole words only"),
     ]))

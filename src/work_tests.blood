@@ -1,0 +1,11 @@
+namespace tinkerdrawer.work
+
+test "a program that is not there is reported, and stopping twice is fine" {
+    provide { tinkerdrawer.Machine } {
+        let w = Work.new()
+        assert !start(mut w, "tinkerdrawer-no-such-program", 1, "{}")
+        assert poll(mut w).is_none()
+        stop(mut w)
+        close(move w)
+    }
+}

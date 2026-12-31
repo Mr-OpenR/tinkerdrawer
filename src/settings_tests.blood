@@ -1,0 +1,12 @@
+namespace tinkerdrawer.settings
+
+test "the look is remembered, and a damaged file is no trouble" {
+    assert decode(encode(Settings { look: .Light })).look == .Light && decode(encode(Settings {})).look == .Dark
+    for odd in ["", "{", "[]", "{\"look\":3}", "{\"look\":\"pink\"}"] { assert decode(odd).look == .Dark }
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let file = tinkerdrawer.paths.join(tinkerdrawer.paths.join(dir.path(), "new"), "settings.json")
+        assert load(file).look == .Dark && save(file, Settings { look: .Light }) && load(file).look == .Light
+        assert (try dir.close()).is_ok()
+    }
+}

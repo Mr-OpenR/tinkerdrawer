@@ -1,0 +1,15 @@
+namespace tinkerdrawer.app
+
+/// What the search bar can answer straight away.
+pub enum Answer {
+    Units(tinkerdrawer.units.Answer)
+    Password(tinkerdrawer.passwords.Options)
+    Qr(str)
+}
+
+pub fn answer(query: str) -> Option<Answer> {
+    if tinkerdrawer.qr.answer(query) is .Some(text) { return .Some(.Qr(text)) }
+    if tinkerdrawer.passwords.answer(query) is .Some(o) { return .Some(.Password(o)) }
+    if tinkerdrawer.units.answer(query) is .Some(a) { return .Some(.Units(a)) }
+    .None
+}

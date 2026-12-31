@@ -1,0 +1,27 @@
+namespace tinkerdrawer.lines
+
+test "a paste of many lines keeps them" {
+    let clip = "a,b\r\n1,2\n"
+    assert edited("", flat(clip), clip) == "a,b\n1,2\n"
+    // In the middle, over a selection, and where the ends look like the paste.
+    assert edited("xy", "x${flat(clip)}y", clip) == "xa,b\n1,2\ny"
+    assert edited("x--y", "x${flat(clip)}y", clip) == "xa,b\n1,2\ny"
+    assert edited("ab", "ab cb", "b\nc") == "ab\ncb"
+    assert edited("é", "éü é", "ü\né") == "éü\né"
+    assert edited("", "a b", "a\tb") == "a\tb"
+}
+
+test "typing never brings the clipboard in" {
+    assert edited("ab", "a b", "\n") == "a b" && edited("ab", "abc", "x\ny") == "abc" && edited("", "x y", "other\ntext") == "x y"
+    assert !pasted("", "a") && pasted("", "ab") && !pasted("a\tb", "a b")
+}
+
+test "tabs in a line survive a change beside them" {
+    assert edited("a\tb\tc", "a bX c", "") == "a\tbX\tc" && edited("a\tb", "a ", "") == "a\t" && edited("a\tb", "", "") == ""
+    assert edited("a\té", "a ë", "") == "a\të"
+}
+
+test "lines are changed and dropped in place" {
+    assert put("a\nb\nc", 1, "x\ny") == "a\nx\ny\nc" && drop("a\nb\nc", 1) == "a\nc" && put("a", 5, "z") == "a"
+    assert of("").len() == 1 && drop("a\n", 1) == "a"
+}

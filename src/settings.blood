@@ -1,0 +1,38 @@
+/// The window's one setting, kept where each system keeps such things.
+namespace tinkerdrawer.settings
+
+@derive(Copy, Eq, Show)
+pub enum Look { Dark, Light }
+
+@derive(Copy, Eq, Show)
+pub struct Settings { pub look: Look = .Dark }
+
+pub fn encode(s: Settings) -> str { if s.look == .Light { "{\"look\":\"light\"}" } else { "{\"look\":\"dark\"}" } }
+
+@derive(std.Json)
+priv struct Saved { look: str = "dark" }
+
+/// Anything unreadable counts as never saved.
+pub fn decode(text: str) -> Settings {
+    match try std.json.decode<Saved>(text) {
+        .Ok(s) => Settings { look: if s.look == "light" { .Light } else { .Dark } }
+        .Err(_) => Settings {}
+    }
+}
+
+pub fn path() -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? "."
+    let folder = match std.os.target() {
+        .Windows => std.sys.Env.var("APPDATA") ?? home.clone()
+        .MacOs => tinkerdrawer.paths.join(tinkerdrawer.paths.join(home, "Library"), "Application Support")
+        _ => std.sys.Env.var("XDG_CONFIG_HOME") ?? tinkerdrawer.paths.join(home, ".config")
+    }
+    tinkerdrawer.paths.join(tinkerdrawer.paths.join(folder, "Tinkerdrawer"), "settings.json")
+}
+
+pub fn load(file: str) -> Settings needs { std.sys.Fs } { decode((try std.sys.Fs.read_text(file)).ok() ?? "") }
+
+pub fn save(file: str, s: Settings) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(tinkerdrawer.paths.folder(file))).is_err() { return false }
+    (try std.sys.Fs.write_atomic(file, std.bytes.of_str(encode(s)).view_of())).is_ok()
+}

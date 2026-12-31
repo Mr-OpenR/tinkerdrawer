@@ -1,0 +1,171 @@
+/// The window's main loop: everything the pages ask for that reaches outside the app.
+namespace tinkerdrawer.window
+
+priv const QR_SCALE: u64 = 12
+priv const MIN_SIZE: ui.Size = ui.Size { w: 860.0, h: 560.0 }
+
+/// Asks where to save the picture. False means it failed; cancelling counts as fine.
+priv fn save_picture(png: [u8]) -> bool needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("QR code.png"), allowed_extensions: ["png"] })
+    match picked {
+        .Ok(.Some(path)) => (try std.sys.Fs.write_atomic(path, png)).is_ok()
+        .Ok(.None) => true
+        .Err(_) => false
+    }
+}
+
+/// Without a window for saving, the picture goes to Downloads.
+priv fn save_in_downloads(png: [u8]) -> Option<str> needs { tinkerdrawer.Machine } {
+    (try tinkerdrawer.paths.save(tinkerdrawer.paths.downloads(), "QR code", "png", png)).ok()
+}
+
+/// A field cannot say that text was pasted into it, so when a lot arrives at once the clipboard is
+/// looked at to put its line ends back.
+priv fn with_clipboard(s: tinkerdrawer.app.State, move msg: tinkerdrawer.app.Msg) -> tinkerdrawer.app.Msg needs { ui.WindowHost } {
+    if msg is .Bench(.Line { at, row, text, clip: _ }) {
+        let rows = tinkerdrawer.lines.of(s.bench.values[at])
+        if row < rows.len() && tinkerdrawer.lines.pasted(rows[row], text) {
+            let clip = ui.engine.host_clipboard_read(s.host) ?? ""
+            return .Bench(.Line { at, row, text: text.clone(), clip })
+        }
+    }
+    move msg
+}
+
+pub fn run() -> u8 needs { tinkerdrawer.Machine, tinkerdrawer.native.Native, ui.WindowHost, ui.desktop.Host } {
+    if std.os.target() is .Windows { tinkerdrawer.native.Native.steady_drawing() }
+    let file = tinkerdrawer.settings.path()
+    let s = tinkerdrawer.app.State.new(tinkerdrawer.settings.load(file))
+    s.program = tinkerdrawer.cli.program()
+    s.picker = !(std.os.target() is .Linux)
+    let work = tinkerdrawer.work.Work.new()
+    let qr: Option<tinkerdrawer.qr.Code> = .None
+    let r = ui.app.Runner.open<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>()
+    defer r.close()
+    let started = false
+    while r.next(
+        mut s,
+        { s, mut sh =>
+            sh.window_with(tinkerdrawer.app.Win.Main, "Tinkerdrawer", ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: ui.Size { w: 980.0, h: 680.0 }
+                    min: .Some(MIN_SIZE)
+                    toolbar: if std.os.target() is .MacOs { .Unified { sidebar_w: tinkerdrawer.app.sidebar_width() } } else { .None }
+                }
+                theme: tinkerdrawer.app.theme(s)
+            })
+            sh.on_change { info => .Changed { w: info.w, h: info.h } }
+            if s.bench.busy { sh.every("work", std.time.millis(30), .Bench(.Tick)) }
+        },
+        { _id, s, mut v => tinkerdrawer.app.draw(s, mut v) },
+        { mut s, move msg, mut cmds => tinkerdrawer.app.update(mut s, with_clipboard(s, move msg), mut cmds) },
+    ) {
+        if !started {
+            if !r.is_open(tinkerdrawer.app.Win.Main) { tinkerdrawer.work.close(move work); return 2 }
+            started = true
+            s.host = r.window_handle(tinkerdrawer.app.Win.Main)
+        }
+        let todo = std.mem.replace(mut s.todo, tinkerdrawer.app.Todo {})
+        let toast = ""
+        if todo.save && !tinkerdrawer.settings.save(file, s.prefs) {
+            s.notice = "Your settings could not be saved. They will reset when you quit."
+            r.invalidate_all()
+        }
+        if todo.password {
+            match try tinkerdrawer.passwords.make(s.password_options) {
+                .Ok(text) => s.password = text
+                .Err(_) => s.notice = "Your computer could not make a random password. Please try again."
+            }
+            r.invalidate_all()
+        }
+        if todo.qr {
+            if s.qr_image is .Some(old) { let _ = r.with_window(tinkerdrawer.app.Win.Main) { mut w => w.release_image(old) } }
+            s.qr_image = .None
+            s.qr_problem = ""
+            qr = .None
+            match try tinkerdrawer.qr.encode(s.qr_text) {
+                .Ok(code) => {
+                    let (pixels, side) = tinkerdrawer.app.qr_pixels(code, QR_SCALE)
+                    let _ = r.with_window(tinkerdrawer.app.Win.Main) { mut w => s.qr_image = .Some(w.upload_image(pixels, side, side)) }
+                    qr = .Some(code.clone())
+                }
+                .Err(.TooLong) => s.qr_problem = "That is too much text for one QR code. Try something shorter."
+                .Err(.Empty) => {}
+            }
+            r.invalidate_all()
+        }
+        do_jobs(mut r, mut s, mut work, todo.bench)
+        place_menu(mut r, mut s)
+        if todo.copy is .Some(text) { toast = if ui.engine.host_clipboard_write(s.host, text) { "Copied" } else { "Could not copy" } }
+        if todo.copy_secret is .Some(text) { toast = if tinkerdrawer.native.copy_secret(s.host, text) { "Copied" } else { "Could not copy" } }
+        if todo.copy_qr && qr is .Some(code) {
+            toast = if (try ui.desktop.clipboard_write_png(tinkerdrawer.qr.png(code, QR_SCALE))).is_ok() { "Copied" } else { "Could not copy" }
+        }
+        if todo.save_qr && qr is .Some(code) {
+            let png = tinkerdrawer.qr.png(code, QR_SCALE)
+            if s.picker { if !save_picture(png) { s.notice = "The picture could not be saved there. Try another folder." } }
+            else { s.notice = if save_in_downloads(png) is .Some(path) { "Saved as $path" } else { "The picture could not be saved in Downloads." } }
+            r.invalidate_all()
+        }
+        if !toast.is_empty() { tell(mut r, mut s, .Toast(toast)) }
+        if todo.quit {
+            r.request_quit()
+            r.wake_now()
+        }
+    }
+    tinkerdrawer.work.close(move work)
+    0
+}
+
+priv fn tell(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, mut s: tinkerdrawer.app.State, move msg: tinkerdrawer.app.Msg) needs { ui.WindowHost } {
+    let _ = r.send(mut s, tinkerdrawer.app.Win.Main, move msg) { mut s, move msg, mut cmds => tinkerdrawer.app.update(mut s, move msg, mut cmds) }
+    r.wake_now()
+}
+
+priv fn do_jobs(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, mut s: tinkerdrawer.app.State, mut work: tinkerdrawer.work.Work, jobs: [tinkerdrawer.app.BenchJob]) needs { tinkerdrawer.Machine, ui.desktop.Host, ui.WindowHost } {
+    for job in jobs {
+        match job {
+            .Run { token, request } => if !tinkerdrawer.work.start(mut work, s.program, token, request) {
+                tell(mut r, mut s, .Bench(.Done { token, json: "{\"error\":\"This tool could not be started. Please try again.\"}" }))
+            }
+            .Cancel => tinkerdrawer.work.stop(mut work)
+            .Choose(at) => {
+                let f = tinkerdrawer.app.spec(s).fields[at].clone()
+                let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                    can_choose_files: f.kind != .Folder, can_choose_directories: f.kind == .Folder, allows_multiple: f.kind == .Files
+                    allowed_extensions: std.text.split_whitespace(f.takes)
+                })
+                match picked {
+                    .Ok(.Some(paths)) => tell(mut r, mut s, .Bench(.Pasted { at, text: std.text.join(paths, "\n") }))
+                    .Ok(.None) => {}
+                    .Err(_) => { s.notice = "The window for choosing files did not open. You can type or paste the path instead."; r.invalidate_all() }
+                }
+            }
+            .Paste(at) => {
+                let kind = tinkerdrawer.app.spec(s).fields[at].kind
+                let text = ""
+                if kind == .File || kind == .Files || kind == .Folder { text = std.text.join((try ui.desktop.clipboard_read_files()).ok() ?? [], "\n") }
+                if text.is_empty() { text = ui.engine.host_clipboard_read(s.host) ?? "" }
+                if text.is_empty() { s.notice = "There is nothing to paste. Copy something first, then try again."; r.invalidate_all() }
+                else { tell(mut r, mut s, .Bench(.Pasted { at, text })) }
+            }
+            .Reveal(path) => if (try ui.desktop.reveal_file(path)).is_err() { s.notice = "It could not be shown. It is here: $path"; r.invalidate_all() }
+        }
+    }
+    let token = work.token
+    if tinkerdrawer.work.poll(mut work) is .Some(json) { tell(mut r, mut s, .Bench(.Done { token, json })) }
+}
+
+/// Finds the field whose menu is open, so that the menu can be drawn next to it.
+priv fn place_menu(mut r: ui.app.Runner<tinkerdrawer.app.Win, tinkerdrawer.app.Msg>, mut s: tinkerdrawer.app.State) {
+    let .Some(id) = tinkerdrawer.app.menu_field(s) else { return }
+    let .Some(at) = r.find_slot(tinkerdrawer.app.Win.Main) else { return }
+    let leased = r.take_slot(at)
+    let .Some(slot) = move leased else { return }
+    let place = slot.session.scene.rect_of(id)
+    r.restore_slot(at, move slot)
+    if place != s.bench.menu_place {
+        s.bench.menu_place = place
+        r.invalidate_all()
+    }
+}

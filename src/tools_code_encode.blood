@@ -19,7 +19,7 @@ priv fn encode_specs() -> Vec<tinkerdrawer.kit.Spec> {
     let html = tool("html-entities", "HTML entities converter", "Escape text for a web page, or turn &amp; back into characters", "encode decode escape unescape", [
         direction()
         tinkerdrawer.kit.area("text", "Text", "<p>Fish & chips</p>")
-        tinkerdrawer.kit.switch("all", "Also escape letters like é and symbols")
+        tinkerdrawer.kit.switch("all", "Escape é and symbols too")
     ])
     let bytes = tool("text-bytes", "Text to numbers", "Show text as hex, binary, decimal or octal bytes, or read them back", "ascii utf-8 encode decode", [
         direction()

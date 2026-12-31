@@ -1,0 +1,325 @@
+/// The page every small tool shares: its fields and its answer.
+namespace tinkerdrawer.app
+
+priv const MENU_ROW: f32 = 30.0
+
+/// Below the field when the menu fits there, or else on the side with more room. A long one scrolls.
+pub fn menu_box(place: ui.Rect, count: u64, window: ui.Size) -> ui.Rect {
+    let full = count.to_f32() * MENU_ROW + 8.0
+    let below = window.h - place.bottom() - 12.0
+    let above = place.y - 12.0
+    let w = std.num.max<f32>(place.w, 220.0)
+    let x = std.num.max<f32>(8.0, std.num.min<f32>(place.x, window.w - w - 8.0))
+    if full <= below || below >= above { return ui.Rect { x, y: place.bottom() + 4.0, w, h: std.num.min<f32>(full, below) } }
+    let h = std.num.min<f32>(full, above)
+    ui.Rect { x, y: place.y - 4.0 - h, w, h }
+}
+
+/// The open menu, above everything else in the window, so that nothing cuts it off.
+priv fn bench_menu(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
+    if menu_field(s).is_none() { return }
+    let (.Some(i), .Some(place)) = (s.bench.menu, s.bench.menu_place) else { return }
+    let all = spec(s).fields[i].choices.clone()
+    let at = chosen(s, i)
+    let b = menu_box(place, all.len(), s.window)
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v =>
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Bench(.Menu(i)))
+        v.decorative()
+        v.col("down", ui.Box.fill()) { mut v =>
+            v.spacer("y", .Fixed(1.0), .Fixed(b.y))
+            v.row("across", ui.Box { h: .Fixed(b.h) }) { mut v =>
+                v.spacer("x", .Fixed(b.x), .Fixed(1.0))
+                let panel = v.style(ui.Style {
+                    overlay: true, bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: EDGE, pad: ui.Insets.all(4.0)
+                    shadow_blur: 14.0, shadow_dy: 6.0, shadow_alpha: 0.3
+                })
+                v.col("panel", ui.Box { w: .Fixed(b.w), h: .Fill, style: panel }) { mut v =>
+                    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                        for n in 0..all.len() {
+                            v.row_ix(n, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+                                let row = v.style(ui.Style {
+                                    font: ui.Font.sized(13.0, if n == at { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), pad: ui.Insets.xy(8.0, 6.0), radius: EDGE
+                                    bg: .Some(if n == at { t.border } else { ui.Color.clear() }), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)), color: .Some(t.text)
+                                    focus_for: v.scope_id().child("item")
+                                })
+                                v.button_box("item", all[n], .Fill, .Fill, row, .Bench(.Set { at: i, text: all[n].clone() }))
+                                v.describe(if n == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The page
+
+priv fn boxed(t: ui.Theme, wrong: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(t.surface), border: .Some(if wrong { t.accent } else { t.border }), border_w: 1.0, radius: EDGE, pad: ui.Insets.xy(12.0, 0.0) })
+}
+
+priv fn bench_page(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
+    let tool = spec(s)
+    v.row("top", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        tile(tool.name, tool.id, 44.0, theme(s), mut v)
+        let big = title_ink(mut v, t, 24.0)
+        let small = ink(mut v, t.muted, 13.0, ui.FACE_REGULAR)
+        v.col("words", ui.Box { gap: 3.0, w: .Fill }) { mut v =>
+            v.text("title", tool.name, big)
+            v.describe_heading()
+            v.text("sub", tool.summary, small)
+        }
+        button(mut v, "back", if s.bench.back is .Group(g) { "‹ ${g.label()}" } else { "‹ Back" }, ui.kit.ButtonStyle { size: .Sm }, theme(s), .Escape)
+    }
+    v.col("bench", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let big = areas(tool)
+        fields(s, tool, t, mut v)
+        if !big.is_empty() {
+            v.row("areas", ui.Box { h: .Fill, gap: 12.0 }) { mut v => for at in big { text_box(s, tool.fields[at], at, t, mut v) } }
+        }
+        if !tool.go.is_empty() { go_row(s, tool, t, mut v) }
+        bench_result(s, big.is_empty(), t, mut v)
+    }
+}
+
+priv fn fields(s: State, tool: tinkerdrawer.kit.Spec, t: ui.Theme, mut v: ui.View<Msg>) {
+    let small: Vec<u64> = []
+    let shown = areas(tool)
+    for i in 0..tool.fields.len() { if !shown.contains(i) { small.push(i) } }
+    if small.is_empty() { return }
+    let rows = (small.len() + 1) / 2
+    // Long forms scroll, so that the answer always keeps some room.
+    let tall = rows.to_f32() * 72.0
+    let room = if shown.is_empty() { std.num.max<f32>(150.0, s.window.h - 300.0) } else { std.num.max<f32>(84.0, s.window.h - 500.0) }
+    v.scroll("fields", ui.Box { h: .Fixed(std.num.min<f32>(tall, room)) }) { mut v =>
+        v.grid("grid", ui.Box { gap: 12.0 }, [.Fr { n: 1.0 }, .Fr { n: 1.0 }]) { mut v =>
+            for i in small { field(s, tool.fields[i], i, t, mut v) }
+        }
+    }
+}
+
+priv fn field(s: State, f: tinkerdrawer.kit.Field, i: u64, t: ui.Theme, mut v: ui.View<Msg>) {
+    let value = s.bench.values[i]
+    let label = ink(mut v, t.muted, 11.0, ui.FACE_MONO)
+    let wrong = f.key == s.bench.wrong && !s.bench.problem.is_empty() && !value.trim().is_empty()
+    v.col(f.key, ui.Box { h: .Fixed(60.0), gap: 5.0 }) { mut v =>
+        if f.kind != .Switch { v.text("label", if f.optional { "${f.label} (optional)" } else { f.label }, label) }
+        match f.kind {
+            .Choice => choice_field(s, f, i, t, mut v)
+            .Switch => {
+                v.spacer("drop", .Fixed(1.0), .Fixed(16.0))
+                toggle(mut v, "input", f.label, value == "yes", .Bench(.Set { at: i, text: if value == "yes" { "no" } else { "yes" } }), theme(s))
+            }
+            .File | .Files | .Folder => file_field(s, f, i, t, mut v)
+            _ => {
+                let id = v.scope_id().child("input")
+                let st = v.style(ui.Style {
+                    bg: .Some(t.surface), border: .Some(if wrong { t.accent } else { t.border }), border_w: 1.0, radius: EDGE, pad: ui.Insets.xy(11.0, 8.0)
+                    font: ui.Font.sized(14.0, ui.FACE_REGULAR), focus_for: id, color: .Some(if value.is_empty() { t.subtle } else { t.text })
+                })
+                let hint = if f.hint.is_empty() { f.label.clone() } else { f.hint.clone() }
+                v.field("input", hint, value, ui.FieldSpec { h: .Fixed(36.0), style: st }) { move text => .Bench(.Set { at: i, text }) }
+                v.on_key(.Enter, ui.Mods {}, .Bench(if s.all[s.bench.tool].go.is_empty() { .Copy } else { .Go }))
+            }
+        }
+    }
+}
+
+priv fn choice_field(s: State, f: tinkerdrawer.kit.Field, i: u64, t: ui.Theme, mut v: ui.View<Msg>) {
+    let at = chosen(s, i)
+    // Tabs are equally wide, so the longest name decides whether they fit.
+    let longest: u64 = 0
+    for c in f.choices { longest = std.num.max(longest, c.len()) }
+    if (longest * 8 + 6) * f.choices.len() <= 290 {
+        segments(mut v, "input", f.choices, at, 290.0, theme(s)) { n => Msg.Bench(.Set { at: i, text: f.choices[n].clone() }) }
+    } else {
+        ui.kit.select(mut v, "input", f.label, f.choices, .Some(at), false, theme(s), .Bench(.Menu(i))) { _n => Msg.Bench(.Menu(i)) }
+    }
+}
+
+/// A path can be typed, pasted from the file manager, or picked where the system has a window for it.
+priv fn file_field(s: State, f: tinkerdrawer.kit.Field, i: u64, t: ui.Theme, mut v: ui.View<Msg>) {
+    let paths = [p.clone() for p in tinkerdrawer.lines.of(s.bench.values[i]) if !p.is_empty()]
+    v.row("files", ui.Box { h: .Fixed(36.0), gap: 6.0, align: .Center }) { mut v =>
+        if paths.len() > 1 {
+            v.row("many", ui.Box { h: .Fixed(36.0), align: .Center, style: boxed(t, false, mut v) }) { mut v => v.text_box("name", files_title(paths), .Fill, .Hug, ink(mut v, t.text, 13.0, ui.FACE_REGULAR)) }
+        } else {
+            let st = v.style(ui.Style {
+                bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: EDGE, pad: ui.Insets.xy(11.0, 8.0)
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("path"), color: .Some(if paths.is_empty() { t.subtle } else { t.text })
+            })
+            v.field("path", if f.kind == .Folder { "Path of a folder" } else { "Path of a file" }, s.bench.values[i], ui.FieldSpec { h: .Fixed(36.0), style: st }) { move text => .Bench(.Path { at: i, text }) }
+        }
+        if !paths.is_empty() { button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme(s), .Bench(.Set { at: i, text: "" })) }
+        if paths.is_empty() || f.kind == .Files { button(mut v, "paste", "Paste", ui.kit.ButtonStyle { size: .Sm }, theme(s), .Bench(.Paste(i))) }
+        if s.picker { button(mut v, "choose", if f.kind == .Files && !paths.is_empty() { "Add…" } else { "Choose…" }, ui.kit.ButtonStyle { size: .Sm }, theme(s), .Bench(.Choose(i))) }
+    }
+}
+
+/// Text of many lines, one field for each.
+priv fn text_box(s: State, f: tinkerdrawer.kit.Field, at: u64, t: ui.Theme, mut v: ui.View<Msg>) {
+    let value = s.bench.values[at]
+    let rows = tinkerdrawer.lines.of(value)
+    let small = ink(mut v, t.muted, 11.0, ui.FACE_MONO)
+    v.col(f.key, ui.Box { h: .Fill, min_h: 96.0, gap: 6.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
+            v.text_box("label", if f.optional { "${f.label} (optional)" } else { f.label }, .Fill, .Hug, small)
+            if !value.is_empty() { button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme(s), .Bench(.Set { at, text: "" })) }
+            button(mut v, "paste", "Paste", ui.kit.ButtonStyle { size: .Sm }, theme(s), .Bench(.Paste(at)))
+        }
+        let box = v.style(ui.Style { bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: EDGE, pad: ui.Insets.xy(4.0, 6.0) })
+        v.scroll("box", ui.Box { h: .Fill, style: box }) { mut v =>
+            for row in 0..std.num.min(rows.len(), tinkerdrawer.lines.SHOWN) {
+                let key = "line$row"
+                let st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, ui.FACE_MONO), pad: ui.Insets.xy(8.0, 3.0), radius: 2.0
+                    focus_for: v.scope_id().child(key), color: .Some(if value.is_empty() { t.subtle } else { t.text })
+                })
+                v.field(key, if value.is_empty() { "Type or paste here" } else { " " }, tinkerdrawer.lines.flat(rows[row]), ui.FieldSpec { h: .Fixed(24.0), style: st }) { move text => .Bench(.Line { at, row, text, clip: "" }) }
+                v.on_key(.Enter, ui.Mods {}, .Bench(.AddLine { at, row }))
+                if row > 0 && rows[row].is_empty() { v.on_key(.Backspace, ui.Mods {}, .Bench(.DropLine { at, row })) }
+            }
+            if rows.len() > tinkerdrawer.lines.SHOWN { v.text("more", "and ${rows.len() - tinkerdrawer.lines.SHOWN} more lines, which are used too", small) }
+        }
+    }
+}
+
+/// How much of a long answer is drawn. Copy always takes all of it.
+priv const DRAWN: u64 = 20_000
+
+priv fn long_text(text: str, least: f32, t: ui.Theme, mut v: ui.View<Msg>) {
+    let end = std.num.min(text.len(), DRAWN)
+    while !text.is_char_boundary(end) { end -= 1 }
+    let words = ink(mut v, t.text, 13.0, ui.FACE_MONO)
+    let box = v.style(ui.Style { bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: EDGE, pad: ui.Insets.xy(12.0, 9.0) })
+    v.scroll("text", ui.Box { h: .Fill, min_h: least, gap: 3.0, style: box }) { mut v =>
+        let rows = tinkerdrawer.lines.of(text[0..end].clone())
+        for i in 0..rows.len() { v.text("line$i", if rows[i].is_empty() { " " } else { rows[i].replace("\t", "    ") }, words) }
+        if end < text.len() { v.text("more", "This is only the start. Copy takes all of it.", ink(mut v, t.muted, 12.0, ui.FACE_REGULAR)) }
+    }
+}
+
+/// Which of a field's choices is chosen.
+priv fn chosen(s: State, i: u64) -> u64 {
+    let f = spec(s).fields[i]
+    for n in 0..f.choices.len() { if f.choices[n] == s.bench.values[i] { return n } }
+    0
+}
+
+priv fn go_row(s: State, tool: tinkerdrawer.kit.Spec, t: ui.Theme, mut v: ui.View<Msg>) {
+    let small = ink(mut v, t.muted, 13.0, ui.FACE_REGULAR)
+    v.row("go", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center }) { mut v =>
+        if s.bench.busy {
+            button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle {}, theme(s), .Bench(.Cancel))
+            v.text("busy", "Working…", small)
+            v.describe_live_polite()
+        } else {
+            button(mut v, "start", tool.go, ui.kit.ButtonStyle { kind: .Primary }, theme(s), .Bench(.Go))
+        }
+    }
+}
+
+priv fn bench_result(s: State, alone: bool, t: ui.Theme, mut v: ui.View<Msg>) {
+    let muted = ink(mut v, t.muted, 13.0, ui.FACE_REGULAR)
+    if !s.bench.problem.is_empty() {
+        let calm = waiting(s)
+        let red = ink(mut v, t.text, 13.0, ui.FACE_REGULAR)
+        v.text("problem", s.bench.problem, if calm { muted } else { red })
+        v.describe_live_polite()
+        if alone { v.spacer("rest", .Fill, .Fill) }
+        return
+    }
+    let .Some(o) = s.bench.out else {
+        if alone { v.spacer("rest", .Fill, .Fill) }
+        return
+    }
+    let long = !o.text.is_empty()
+    // The typed text gives way first, so that a warning under a long answer is never pushed out of the window.
+    let short: f32 = if s.window.h < 580.0 { 66.0 } else { 90.0 }
+    let need = 44.0 + short
+    if !o.colors.is_empty() { need += 60.0 }
+    if !o.files.is_empty() { need += 82.0 }
+    if !o.rows.is_empty() { need += rows_room(s, o.rows.len()) + 10.0 }
+    if !o.note.is_empty() { need += if o.note.len() > 95 { 46.0 } else { 28.0 } }
+    v.col("result", ui.Box { h: if long || alone { .Fill } else { .Hug }, min_h: if long { need } else { 0.0 }, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            if o.answer.is_empty() { v.text_box("title", if o.files.is_empty() { "Result" } else { "Done" }, .Fill, .Hug, ink(mut v, t.muted, 11.0, ui.FACE_MONO)) }
+            else { v.text_box("answer", o.answer, .Fill, .Hug, ink(mut v, t.text, if o.answer.len() > 40 { 17.0 } else { 28.0 }, ui.FACE_SEMIBOLD)) }
+            v.describe_live_polite()
+            if o.files.is_empty() {
+                v.text("toast", s.toast, muted)
+                button(mut v, "copy", "Copy", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme(s), .Bench(.Copy))
+            }
+        }
+        if long { long_text(o.text, short, t, mut v) }
+        if !o.colors.is_empty() { swatches(o.colors, t, mut v) }
+        if !o.files.is_empty() { made(s, o.files, t, mut v) }
+        if !o.rows.is_empty() { rows(s, o.rows, long, t, mut v) }
+        if !o.note.is_empty() { v.text("note", o.note, muted) }
+        if !long && alone && o.rows.is_empty() { v.spacer("rest", .Fill, .Fill) }
+    }
+}
+
+/// Beside a long answer, rows only get what a tall window has to spare.
+priv fn rows_room(s: State, n: u64) -> f32 {
+    std.num.min<f32>(n.to_f32() * 30.0, if s.window.h < 580.0 { 30.0 } else if s.window.h < 720.0 { 60.0 } else { 120.0 })
+}
+
+priv fn rows(s: State, list: [tinkerdrawer.kit.Row], long: bool, t: ui.Theme, mut v: ui.View<Msg>) {
+    let name = ink(mut v, t.muted, 13.0, ui.FACE_REGULAR)
+    let value = ink(mut v, t.text, 13.0, ui.FACE_MEDIUM)
+    let line = v.style(ui.Style { hover_bg: .Some(t.surface), bg: .Some(ui.Color.clear()), radius: EDGE, pad: ui.Insets.xy(10.0, 6.0) })
+    v.scroll("rows", ui.Box { h: if long { .Fixed(rows_room(s, list.len())) } else { .Fill } }) { mut v =>
+        for i in 0..list.len() {
+            v.row("row$i", ui.Box { gap: 12.0, style: line }) { mut v =>
+                v.on_click(.Copy(list[i].value.clone()))
+                v.text_box("name", list[i].label, .Fixed(190.0), .Hug, name)
+                v.text_box("value", list[i].value, .Fill, .Hug, value)
+            }
+        }
+    }
+}
+
+priv fn hex(color: str) -> Option<u32> {
+    if color.len() != 7 || !color.starts_with("#") { return .None }
+    let n: u32 = 0
+    for at in 1u64..7 {
+        let c = color.byte(at)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * 16 + digit.to_u32()
+    }
+    .Some(n)
+}
+
+priv fn swatches(colors: [str], t: ui.Theme, mut v: ui.View<Msg>) {
+    let small = ink(mut v, t.muted, 11.0, ui.FACE_MONO)
+    v.row("colors", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..std.num.min<u64>(colors.len(), 8) {
+            let .Some(rgb) = hex(colors[i]) else { continue }
+            let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), radius: EDGE, border: .Some(t.border), border_w: 1.0 })
+            v.col("color$i", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.row("fill", ui.Box { h: .Fixed(46.0), style: st }) { mut v =>
+                    v.on_click(.Copy(colors[i].clone()))
+                    v.describe(0, "Copy ${colors[i]}")
+                }
+                v.text("name", colors[i], small)
+            }
+        }
+    }
+}
+
+priv fn made(s: State, files: [str], t: ui.Theme, mut v: ui.View<Msg>) {
+    let name = ink(mut v, t.text, 14.0, ui.FACE_MEDIUM)
+    let small = ink(mut v, t.muted, 12.0, ui.FACE_REGULAR)
+    v.row("files", ui.Box { gap: 12.0, align: .Center, style: card(t, mut v) }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("name", files_title(files), name)
+            v.text("where", "In ${tinkerdrawer.paths.folder(files[0])}", small)
+        }
+        button(mut v, "show", "Show", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme(s), .Bench(.Reveal(files[0].clone())))
+    }
+}
+

@@ -1,0 +1,225 @@
+/// What the page every small tool shares remembers, and what happens on it.
+namespace tinkerdrawer.app
+
+pub enum BenchJob {
+    Run { token: u64, request: str }
+    Cancel
+    Choose(u64)
+    Paste(u64)
+    Reveal(str)
+}
+
+pub enum BenchMsg {
+    Open(u64)
+    Set { at: u64, text: str }
+    /// A field for paths changed.
+    Path { at: u64, text: str }
+    /// One line of a text box changed. `clip` is the clipboard when this may be a paste.
+    Line { at: u64, row: u64, text: str, clip: str }
+    AddLine { at: u64, row: u64 }
+    DropLine { at: u64, row: u64 }
+    /// Asks for the clipboard, and what comes back.
+    Paste(u64)
+    Pasted { at: u64, text: str }
+    /// Moves the choice of the open menu up or down.
+    MenuMove(i64)
+    /// Opens or closes a field's menu.
+    Menu(u64)
+    Choose(u64)
+    Go
+    Cancel
+    /// Time to look whether it is done.
+    Tick
+    Done { token: u64, json: str }
+    Copy
+    Reveal(str)
+}
+
+pub struct Bench {
+    /// Index into `State.all`.
+    pub tool: u64 = 0
+    /// One for each field, in order.
+    pub values: Vec<str> = []
+    pub out: Option<tinkerdrawer.kit.Out> = .None
+    pub problem: str = ""
+    pub wrong: str = ""
+    pub busy: bool = false
+    pub token: u64 = 0
+    pub menu: Option<u64> = .None
+    /// Where the field with the open menu is in the window. The main loop looks it up.
+    pub menu_place: Option<ui.Rect> = .None
+    pub back: Page = .Home
+}
+
+@derive(std.Json)
+priv struct Reply {
+    error: str = ""
+    field: str = ""
+    answer: str = ""
+    text: str = ""
+    rows: Vec<tinkerdrawer.kit.Row> = []
+    files: Vec<str> = []
+    colors: Vec<str> = []
+    note: str = ""
+    secret: bool = false
+}
+
+pub fn spec(s: State) -> tinkerdrawer.kit.Spec { s.all[s.bench.tool].clone() }
+
+priv fn holds_paths(k: tinkerdrawer.kit.Kind) -> bool { k == .File || k == .Files || k == .Folder }
+
+/// The fields shown as big text boxes.
+pub fn areas(tool: tinkerdrawer.kit.Spec) -> Vec<u64> { [i for i in 0..tool.fields.len() if tool.fields[i].kind == .Area] }
+
+pub fn open_tool(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let tool = s.all[i].clone()
+    let back = if s.page == .Bench { s.bench.back } else { s.page }
+    drop_work(mut s)
+    if tool.opens is .Some(page) {
+        s.bench.back = back
+        go(mut s, .Studio(page))
+        return
+    }
+    s.bench = Bench { tool: i, token: s.bench.token, back, values: [f.start.clone() for f in tool.fields] }
+    s.page = .Bench
+    s.notice = ""
+    run_if_instant(mut s)
+    for f in tool.fields {
+        if f.kind == .Area { cmds.focus(line_id(f.key, 0)); break }
+        if f.kind == .Line || f.kind == .Number || f.kind == .Secret { cmds.focus(field_id(f.key)); break }
+    }
+}
+
+/// Adds paths to a field for many files, or puts the first in a field for one.
+priv fn add_paths(mut s: State, at: u64, files: [str]) {
+    let clean = [unquoted(f) for f in files if !f.trim().is_empty()]
+    if clean.is_empty() { return }
+    if spec(s).fields[at].kind != .Files { s.bench.values[at] = clean[0].clone(); return }
+    let all = [p.clone() for p in tinkerdrawer.lines.of(s.bench.values[at]) if !p.is_empty()]
+    for path in clean { if !all.contains(path) { all.push(path.clone()) } }
+    s.bench.values[at] = std.text.join(all, "\n")
+}
+
+/// Windows copies a path with quotes around it.
+pub fn unquoted(path: str) -> str {
+    let p = path.trim().clone()
+    if p.len() > 1 && p.starts_with("\"") && p.ends_with("\"") { p[1..p.len() - 1].clone() } else { p }
+}
+
+priv fn run_if_instant(mut s: State) { if spec(s).go.is_empty() { start(mut s) } }
+
+priv fn start(mut s: State) {
+    let tool = spec(s)
+    let w = std.json.Writer.new()
+    w.object() { mut w =>
+        w.field_str("tool", tool.id)
+        w.field_object("args") { mut w =>
+            for i in 0..tool.fields.len() { w.field_str(tool.fields[i].key, s.bench.values[i]) }
+        }
+    }
+    s.bench.token += 1
+    s.bench.busy = true
+    s.bench.menu = .None
+    s.todo.bench.push(.Run { token: s.bench.token, request: w.finish() })
+}
+
+/// Stops the tool that is running, if there is one.
+priv fn drop_work(mut s: State) {
+    if !s.bench.busy { return }
+    s.bench.token += 1
+    s.bench.busy = false
+    s.todo.bench.push(.Cancel)
+}
+
+priv fn change(mut s: State, at: u64, text: str) {
+    s.bench.menu = .None
+    if s.bench.values[at] == text { return }
+    s.bench.values[at] = text.clone()
+    run_if_instant(mut s)
+}
+
+pub fn update_bench(mut s: State, move msg: BenchMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Open(i) => open_tool(mut s, i, mut cmds)
+        .Set { at, text } => change(mut s, at, text)
+        .Path { at, text } => change(mut s, at, unquoted(text))
+        .Line { at, row, text, clip } => {
+            let rows = tinkerdrawer.lines.of(s.bench.values[at])
+            if row < rows.len() { change(mut s, at, tinkerdrawer.lines.put(s.bench.values[at], row, tinkerdrawer.lines.edited(rows[row], text, clip))) }
+        }
+        .AddLine { at, row } => {
+            let rows = tinkerdrawer.lines.of(s.bench.values[at])
+            if row >= rows.len() || row + 1 >= tinkerdrawer.lines.SHOWN { return }
+            change(mut s, at, tinkerdrawer.lines.put(s.bench.values[at], row, "${rows[row]}\n"))
+            cmds.focus(line_id(spec(s).fields[at].key, row + 1))
+        }
+        .DropLine { at, row } => {
+            if row == 0 { return }
+            change(mut s, at, tinkerdrawer.lines.drop(s.bench.values[at], row))
+            cmds.focus(line_id(spec(s).fields[at].key, row - 1))
+        }
+        .Paste(at) => s.todo.bench.push(.Paste(at))
+        .Pasted { at, text } => {
+            let real = text.replace("\r\n", "\n").replace("\r", "\n")
+            if holds_paths(spec(s).fields[at].kind) { add_paths(mut s, at, tinkerdrawer.lines.of(real)); run_if_instant(mut s); return }
+            let old = s.bench.values[at].clone()
+            change(mut s, at, if old.trim().is_empty() { real } else { "$old\n$real" })
+        }
+        .Menu(at) => {
+            s.bench.menu = if s.bench.menu == .Some(at) { .None } else { .Some(at) }
+            s.bench.menu_place = .None
+        }
+        .MenuMove(by) => if s.bench.menu is .Some(at) {
+            let all = spec(s).fields[at].choices.clone()
+            let to = std.num.clamp<i64>(chosen(s, at).to_i64() + by, 0, all.len().to_i64() - 1).to_u64()
+            let place = s.bench.menu_place
+            change(mut s, at, all[to].clone())
+            s.bench.menu = .Some(at)
+            s.bench.menu_place = place
+        }
+        .Choose(at) => s.todo.bench.push(.Choose(at))
+        .Go => if !s.bench.busy { start(mut s) }
+        .Cancel => drop_work(mut s)
+        .Tick => {}
+        .Done { token, json } => finished(mut s, token, json)
+        .Copy => if s.bench.out is .Some(o) {
+            let words = if !o.text.is_empty() { o.text.clone() } else if !o.answer.is_empty() { o.answer.clone() } else { o.plain() }
+            if o.secret { s.todo.copy_secret = .Some(words) } else { s.todo.copy = .Some(words) }
+        }
+        .Reveal(path) => s.todo.bench.push(.Reveal(path))
+    }
+}
+
+priv fn finished(mut s: State, token: u64, json: str) {
+    if token != s.bench.token || !s.bench.busy { return }
+    s.bench.busy = false
+    s.bench.out = .None
+    s.bench.wrong = ""
+    let .Ok(r) = try std.json.decode<Reply>(json) else {
+        s.bench.problem = "This tool stopped before it was done. Please try again."
+        return
+    }
+    s.bench.wrong = r.field.clone()
+    s.bench.problem = r.error.clone()
+    if !r.error.is_empty() { return }
+    let b = r.clone()
+    s.bench.out = .Some(tinkerdrawer.kit.Out { answer: b.answer, text: b.text, rows: b.rows, files: b.files, colors: b.colors, note: b.note, secret: b.secret })
+}
+
+/// True while an instant tool only waits for its first input, which is no mistake.
+priv fn waiting(s: State) -> bool {
+    let tool = spec(s)
+    for i in 0..tool.fields.len() { if tool.fields[i].key == s.bench.wrong { return s.bench.values[i].trim().is_empty() } }
+    false
+}
+
+priv fn bench_id() -> ui.Id { ui.key("window").child("root").child("content").child("bench") }
+priv fn field_id(key: str) -> ui.Id { bench_id().child("fields").child("grid").child(key).child("input") }
+priv fn line_id(key: str, row: u64) -> ui.Id { bench_id().child("areas").child(key).child("box").child("line$row") }
+
+/// The field whose menu is open, as the page shows it.
+pub fn menu_field(s: State) -> Option<ui.Id> {
+    if s.page != .Bench { return .None }
+    let .Some(i) = s.bench.menu else { return .None }
+    .Some(field_id(spec(s).fields[i].key).child("trigger"))
+}
