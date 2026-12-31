@@ -1,6 +1,6 @@
 Package {
     name: "tinkerdrawer"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "tinkerdrawer.main"
     toolchain: "0.0.27"
     // No .Net on purpose: nothing in this app may use the internet, and the compiler checks it.
