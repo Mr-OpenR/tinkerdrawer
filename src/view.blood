@@ -47,11 +47,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         bench_menu(s, t, mut v)
     }
     v.key(.Escape, ui.Mods {}, .Escape)
-    if s.page == .Bench && s.bench.menu is .Some(at) {
-        v.key(.Up, ui.Mods {}, .Bench(.MenuMove(-1)))
-        v.key(.Down, ui.Mods {}, .Bench(.MenuMove(1)))
-        v.key(.Enter, ui.Mods {}, .Bench(.Menu(at)))
-    }
     v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .Show(.Settings))
     v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { ctrl: true }, .Show(.Settings))
 }

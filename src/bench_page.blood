@@ -24,6 +24,11 @@ priv fn bench_menu(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
     let b = menu_box(place, all.len(), s.window)
     let over = v.style(ui.Style { overlay: true })
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v =>
+        // While it is open, only keys asked for in here arrive.
+        v.key(.Up, ui.Mods {}, .Bench(.MenuMove(-1)))
+        v.key(.Down, ui.Mods {}, .Bench(.MenuMove(1)))
+        v.key(.Enter, ui.Mods {}, .Bench(.Menu(i)))
+        v.key(.Escape, ui.Mods {}, .Escape)
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Bench(.Menu(i)))
         v.decorative()

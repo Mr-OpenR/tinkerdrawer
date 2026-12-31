@@ -39,7 +39,7 @@ Claude Code, the settings for other apps, and a skill file. An agent that uses i
 
 - Your originals are never changed, and new files never replace old ones.
 - Opening a ZIP is all or nothing. Unsafe names, damaged data, and tiny ZIPs that would fill the disk are refused.
-- Locked files use Argon2id and AES-256-GCM. Files locked with Complete Blood Work open here, and the other way round.
+- Locked files use Argon2id and AES-256-GCM. The file format is the one Complete Blood Work uses.
 - Decrypted files and new private keys can be opened only by you. If a drive cannot do that, the tool says so.
 
 Blood is pre-alpha and its cryptography has not been audited by anyone independent. Do not make a locked

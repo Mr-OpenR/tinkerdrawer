@@ -18,7 +18,7 @@ Pictures, PDF, video, sound, screenshots, recording, AI tools, a menu bar icon, 
 
 ## Approaches
 
-1. **Core first, all in Blood (chosen).** About 439 tools that need no system framework. Smallest thing
+1. **Core first, all in Blood (chosen).** 446 tools that need no system framework. Smallest thing
    that is the same everywhere.
 2. Port everything at once. Needs a picture, PDF and video engine for two more systems before anyone
    can use anything.

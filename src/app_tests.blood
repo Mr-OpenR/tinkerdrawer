@@ -265,6 +265,10 @@ test "arrow keys change the choice in an open menu, and Return closes it" {
     r.input(.Focus { id: line_id("text", 0) })
     r.click(menu_trigger(1, r.s))
     assert r.s.bench.menu == .Some(1)
+    // The main loop looks this up. Until then the menu is not drawn.
+    r.s.bench.menu_place = r.w.rect_of(menu_field(r.s) ?? search_id())
+    r.w.invalidate()
+    r.frame()
     r.key(.Up)
     assert r.s.bench.values[1] == choices[0]
     r.key(.Down)
@@ -272,6 +276,12 @@ test "arrow keys change the choice in an open menu, and Return closes it" {
     assert r.s.bench.values[1] == choices[2] && r.s.bench.menu == .Some(1)
     r.key(.Enter)
     assert r.s.bench.menu == .None && r.s.bench.values[1] == choices[2]
+    r.click(menu_trigger(1, r.s))
+    r.s.bench.menu_place = r.w.rect_of(menu_field(r.s) ?? search_id())
+    r.w.invalidate()
+    r.frame()
+    r.key(.Escape)
+    assert r.s.bench.menu == .None && r.s.page == .Bench
 }
 
 priv fn menu_trigger(at: u64, s: State) -> ui.Id { field_id(spec(s).fields[at].key).child("trigger").child("action") }
