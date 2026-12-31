@@ -1,0 +1,419 @@
+/// The same tools without the window: as commands, and for AI agents over MCP.
+namespace tinkerdrawer.cli
+
+@derive(std.Json)
+priv struct Failed { error: str, field: str = "" }
+
+/// What the window hands to the second copy of the app.
+@derive(std.Json)
+pub struct Request { pub tool: str, pub args: std.json.Value = .Null }
+
+priv fn say(words: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$words\n") }
+priv fn complain(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(words) }
+
+priv fn read_input() -> str needs { std.sys.Stdio } {
+    let bytes = try std.sys.Stdio.read_all_bytes(268_435_456)
+    match bytes { .Ok(b) => std.text.from_utf8_lossy(b.view_of()), .Err(_) => "" }
+}
+
+pub fn main(args: [str]) -> u8 needs { tinkerdrawer.Machine } {
+    let first = args[0].clone()
+    let all = tinkerdrawer.registry.all()
+    if first == "run-json" { return run_json(all) }
+    match first {
+        "help" | "--help" | "-h" => { say(help(all)); 0 }
+        "--version" | "version" => { say(VERSION); 0 }
+        "list" => {
+            say(list(all, if args.len() > 1 { args[1].clone() } else { "" }))
+            0
+        }
+        "find" => {
+            let hits = found(all, std.text.join(args[1..].to_vec(), " "))
+            say(if hits.is_empty() { "No tool matches that." } else { hits })
+            if hits.is_empty() { 1 } else { 0 }
+        }
+        "show" => {
+            if args.len() < 2 { complain("Say which tool, such as: tinkerdrawer show tip"); return 2 }
+            let .Some(i) = tinkerdrawer.registry.find(all, args[1]) else { complain(unknown(all, args[1])); return 2 }
+            say(show(all[i]))
+            0
+        }
+        "mcp" => serve(all)
+        "skill" => { say(skill(program())); 0 }
+        _ => {
+            let name = if first == "run" && args.len() > 1 { args[1].clone() } else { first }
+            let rest = args[if first == "run" && args.len() > 1 { 2 } else { 1 }..]
+            let .Some(i) = tinkerdrawer.registry.find(all, name) else { complain(unknown(all, name)); return 2 }
+            run_command(all[i], rest)
+        }
+    }
+}
+
+pub const VERSION: str = "0.1.0"
+
+priv fn help(all: [tinkerdrawer.kit.Spec]) -> str {
+    let out = "Tinkerdrawer: ${usable(all)} everyday tools that run on your own computer. None of them uses the internet.\n\n"
+    out.push("  tinkerdrawer find WORDS            look for a tool\n")
+    out.push("  tinkerdrawer list [CATEGORY]       every tool\n")
+    out.push("  tinkerdrawer show TOOL             what a tool needs\n")
+    out.push("  tinkerdrawer TOOL [TEXT] [--setting VALUE]... [--json]\n")
+    out.push("  tinkerdrawer mcp                   serve the tools to an AI agent\n")
+    out.push("  tinkerdrawer skill                 print a skill file that teaches an agent to use them\n\n")
+    out.push("Use - for TEXT to read it from another command. Files are always new; originals are never changed.\n\nCategories:")
+    for g in tinkerdrawer.kit.GROUPS { out.push(" ${g.key()}") }
+    out
+}
+
+/// The tools that work without the window.
+pub fn usable(all: [tinkerdrawer.kit.Spec]) -> u64 {
+    let n: u64 = 0
+    for s in all { if s.opens.is_none() { n += 1 } }
+    n
+}
+
+priv fn unknown(all: [tinkerdrawer.kit.Spec], name: str) -> str {
+    let near = found(all, name.replace("-", " "))
+    // A slip of the finger is usually near the end.
+    let end = name.len()
+    while near.is_empty() && end > 3 {
+        end -= 1
+        if !name.is_char_boundary(end) { continue }
+        let start = name[0..end].clone()
+        near = found(all, start.replace("-", " "))
+    }
+    if near.is_empty() { "There is no tool called \"$name\". Try: tinkerdrawer find WORDS" } else { "There is no tool called \"$name\". Did you mean:\n$near" }
+}
+
+priv fn entry(s: tinkerdrawer.kit.Spec) -> str { "${s.id}  ${s.summary}" }
+
+priv fn list(all: [tinkerdrawer.kit.Spec], group: str) -> str {
+    let out: Vec<str> = []
+    for g in tinkerdrawer.kit.GROUPS {
+        if !group.is_empty() && g.key() != group { continue }
+        let any = false
+        for s in all {
+            if s.group != g || s.opens.is_some() { continue }
+            if !any { out.push("${g.key()}:") }
+            any = true
+            out.push("  ${entry(s)}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Up to 15 matches. People and agents rarely phrase it the way a tool is named, so when not every
+/// word fits, any word may.
+pub fn found(all: [tinkerdrawer.kit.Spec], query: str) -> str {
+    let out: Vec<str> = []
+    for i in tinkerdrawer.kit.search(all, query) { if all[i].opens.is_none() && out.len() < 15 { out.push(entry(all[i])) } }
+    if out.is_empty() {
+        for word in std.text.split_whitespace(query) {
+            if word.len() < 3 { continue }
+            for i in tinkerdrawer.kit.search(all, word) {
+                let line = entry(all[i])
+                if all[i].opens.is_none() && out.len() < 15 && !out.contains(line) { out.push(line) }
+            }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn kind_words(f: tinkerdrawer.kit.Field) -> str {
+    match f.kind {
+        .Line => "text"
+        .Area => "text, any length"
+        .Secret => "text, kept private"
+        .Number => "number"
+        .Choice => "one of: ${std.text.join(f.choices, ", ")}"
+        .Switch => "yes or no"
+        .File => if f.takes.is_empty() { "path of a file" } else { "path of a file (${f.takes})" }
+        .Files => if f.takes.is_empty() { "paths of files" } else { "paths of files (${f.takes})" }
+        .Folder => "path of a folder"
+    }
+}
+
+pub fn show(s: tinkerdrawer.kit.Spec) -> str {
+    let out = "${s.id}: ${s.name}. ${s.summary}"
+    if s.fields.is_empty() { out.push("\nNeeds nothing.") } else { out.push("\nSettings:") }
+    for f in s.fields {
+        out.push("\n  ${f.key}: ${f.label}. ${kind_words(f)}")
+        if !f.hint.is_empty() { out.push(". ${f.hint}") }
+        if f.kind == .Area { out.push(if f.optional { ". Optional" } else { ". Required" }); if !f.start.is_empty() { out.push(". Such as ${f.start.replace("\n", "\\n")}") } }
+        else if !f.start.is_empty() { out.push(". Starts as ${f.start.replace("\n", "\\n")}") } else if f.optional { out.push(". Optional") } else { out.push(". Required") }
+    }
+    out
+}
+
+priv fn run_command(s: tinkerdrawer.kit.Spec, rest: [str]) -> u8 needs { tinkerdrawer.Machine } {
+    let given: Vec<(str, str)> = []
+    let loose: Vec<str> = []
+    let json = false
+    let i: u64 = 0
+    while i < rest.len() {
+        let word = rest[i].clone()
+        i += 1
+        if word == "--json" { json = true; continue }
+        if word == "--help" { say(show(s)); return 0 }
+        if !word.starts_with("--") || word.len() == 2 { loose.push(word); continue }
+        let key = word[2..].clone()
+        let value: Option<str> = .None
+        let parts = std.text.split(key, "=")
+        if parts.len() > 1 {
+            value = .Some(std.text.join(parts[1..].to_vec(), "="))
+            key = parts[0].clone()
+        }
+        if value.is_none() && is_switch(s, key) {
+            value = .Some("yes")
+            if i < rest.len() {
+                for word in ["yes", "no", "true", "false", "on", "off"] { if rest[i] == word { value = .Some(rest[i].clone()) } }
+                if value != .Some("yes") || rest[i] == "yes" { i += 1 }
+            }
+        }
+        if value.is_none() {
+            if i >= rest.len() { complain("--$key needs a value."); return 2 }
+            value = .Some(rest[i].clone())
+            i += 1
+        }
+        if value is .Some(v) { add(mut given, s, key, if v == "-" { piped(s, key) } else { v }) }
+    }
+    if !loose.is_empty() {
+        let .Some(f) = first_open(s, given) else { complain("${s.name} does not take \"${loose[0]}\". See: tinkerdrawer show ${s.id}"); return 2 }
+        let many = f.kind == .Files
+        let text = std.text.join(loose, if many { "\n" } else { " " })
+        given.push((f.key.clone(), if text == "-" { read_input() } else { text }))
+    }
+    let done = try use_tool(s, given)
+    match done {
+        .Ok(o) => { say(if json { std.json.encode(o) } else { with_note(o) }); 0 }
+        .Err(e) => {
+            if json { say(std.json.encode(Failed { error: e.message.clone(), field: e.field.clone() })) } else { complain(e.message) }
+            1
+        }
+    }
+}
+
+priv fn with_note(o: tinkerdrawer.kit.Out) -> str { if o.note.is_empty() { o.plain() } else { "${o.plain()}\n(${o.note})" } }
+
+/// Runs a tool for somebody who cannot see its form. The sample text that a form starts with would be
+/// taken for their own, so it is left out, and every other setting they did not give is told to them.
+pub fn use_tool(s: tinkerdrawer.kit.Spec, given: [(str, str)]) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let (settings, assumed) = without_samples(s, given)
+    let out = tinkerdrawer.registry.run(s, whole_paths(s, settings))?
+    if !assumed.is_empty() {
+        let said = "Not given, so these were used: ${std.text.join(assumed, "; ")}."
+        out.note = if out.note.is_empty() { said } else { "${out.note} $said" }
+    }
+    out
+}
+
+pub fn without_samples(s: tinkerdrawer.kit.Spec, given: [(str, str)]) -> (Vec<(str, str)>, Vec<str>) {
+    let settings = given.to_vec()
+    let assumed: Vec<str> = []
+    for f in s.fields {
+        let told = false
+        for g in given { if g.0 == f.key { told = true } }
+        if told || f.start.is_empty() { continue }
+        if f.kind == .Area { settings.push((f.key.clone(), "")) }
+        else if f.kind != .Switch { assumed.push("${f.key} ${f.start}") }
+    }
+    (settings, assumed)
+}
+
+/// "-" reads long text or a password from another command, which keeps passwords out of lists of running programs.
+priv fn piped(s: tinkerdrawer.kit.Spec, key: str) -> str needs { std.sys.Stdio } {
+    for f in s.fields {
+        if f.key != key { continue }
+        if f.kind == .Area { return read_input() }
+        if f.kind == .Secret { return tinkerdrawer.cli.first_line(read_input()) }
+    }
+    "-"
+}
+
+/// What a password prompt would have read: one line, without its end.
+pub fn first_line(s: str) -> str { std.text.split(s.replace("\r\n", "\n"), "\n")[0].clone() }
+
+priv fn is_switch(s: tinkerdrawer.kit.Spec, key: str) -> bool {
+    for f in s.fields { if f.key == key { return f.kind == .Switch } }
+    false
+}
+
+/// Several files are given one --files at a time.
+priv fn add(mut given: Vec<(str, str)>, s: tinkerdrawer.kit.Spec, key: str, value: str) {
+    for f in s.fields {
+        if f.key != key || f.kind != .Files { continue }
+        for i in 0..given.len() {
+            if given[i].0 == key { given[i].1 = "${given[i].1}\n$value"; return }
+        }
+    }
+    given.push((key.clone(), value.clone()))
+}
+
+/// Where words without a setting's name go: the first thing the tool needs that was not given.
+priv fn first_open(s: tinkerdrawer.kit.Spec, given: [(str, str)]) -> Option<tinkerdrawer.kit.Field> {
+    for f in s.fields {
+        if f.kind == .Choice || f.kind == .Switch || f.kind == .Folder { continue }
+        let taken = false
+        for g in given { if g.0 == f.key { taken = true } }
+        if !taken { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Tools get whole paths, whatever folder the command was given in.
+pub fn whole_paths(s: tinkerdrawer.kit.Spec, given: [(str, str)]) -> Vec<(str, str)> needs { tinkerdrawer.Machine } {
+    let home = std.sys.home_dir() ?? ""
+    // Not $PWD: programs that change folder before they start this one leave it as it was.
+    let found: Option<str> = try std.sys.Fs.resolve(".")
+    let here = found ?? home.clone()
+    let out: Vec<(str, str)> = []
+    for g in given {
+        let value = g.1.clone()
+        for f in s.fields {
+            if f.key != g.0 || !(f.kind == .File || f.kind == .Files || f.kind == .Folder) { continue }
+            let paths = [whole(p, home, here) for p in std.text.split(g.1, "\n") if !p.is_empty()]
+            value = std.text.join(paths, "\n")
+        }
+        out.push((g.0.clone(), value))
+    }
+    out
+}
+
+pub fn whole(path: str, home: str, here: str) -> str {
+    if tinkerdrawer.paths.is_whole(path) { path.clone() }
+    else if path == "~" { home.clone() }
+    else if path.starts_with("~/") || path.starts_with("~\\") { { let rest = path[2..].clone(); tinkerdrawer.paths.join(home, rest) } }
+    else { tinkerdrawer.paths.join(here, path) }
+}
+
+/// Where this program is, for the commands that people paste elsewhere.
+pub fn program() -> str needs { std.sys.Process } { (try std.sys.Process.self_path()).ok() ?? "tinkerdrawer" }
+
+priv fn run_json(all: [tinkerdrawer.kit.Spec]) -> u8 needs { tinkerdrawer.Machine } {
+    let asked = try std.json.decode<Request>(read_input())
+    let .Ok(r) = asked else { say(std.json.encode(Failed { error: "That request could not be read." })); return 0 }
+    let .Some(i) = tinkerdrawer.registry.find(all, r.tool) else { say(std.json.encode(Failed { error: "This tool is missing." })); return 0 }
+    match try tinkerdrawer.registry.run(all[i], entries(r.args)) {
+        .Ok(o) => say(std.json.encode(o))
+        .Err(e) => say(std.json.encode(Failed { error: e.message.clone(), field: e.field.clone() }))
+    }
+    0
+}
+
+// Hundreds of tools would fill an agent's memory, so it gets three: look, read, use.
+
+@derive(std.Json)
+priv struct Find { query: str = "", category: str = "" }
+@derive(std.Json)
+priv struct Describe { tool: str }
+
+priv fn text_of(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone()
+        .Bool { value } => if value { "yes" } else { "no" }
+        .Null => ""
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(text_of(items[i])) }
+            std.text.join(parts, "\n")
+        }
+        _ => v.encode()
+    }
+}
+
+/// An object's settings as the text that `kit.prepare` checks.
+priv fn entries(v: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push((keys[i].clone(), text_of(values[i]))) } }
+    out
+}
+
+@derive(std.Json)
+priv struct Use { tool: str, settings: std.json.Value = .Null }
+
+priv fn call(all: [tinkerdrawer.kit.Spec], name: str, raw: str) -> mcp.Tool.Result needs { tinkerdrawer.Machine } {
+    match name {
+        "find_tools" => {
+            let .Ok(q) = try std.json.decode<Find>(raw) else { return mcp.Tool.Result.error("Give a query, a category, or both.") }
+            let text = if q.query.is_empty() { list(all, q.category) } else { found(all, q.query) }
+            mcp.Tool.Result.text(if text.is_empty() { "No tool matches that. Try fewer or simpler words." } else { text })
+        }
+        "describe_tool" => {
+            let .Ok(q) = try std.json.decode<Describe>(raw) else { return mcp.Tool.Result.error("Give the tool's name.") }
+            match tinkerdrawer.registry.find(all, q.tool) {
+                .Some(i) => mcp.Tool.Result.text(show(all[i]))
+                .None => mcp.Tool.Result.error(unknown(all, q.tool))
+            }
+        }
+        "run_tool" => {
+            let .Ok(q) = try std.json.decode<Use>(raw) else { return mcp.Tool.Result.error("Give the tool's name, and its settings as an object.") }
+            let .Some(i) = tinkerdrawer.registry.find(all, q.tool) else { return mcp.Tool.Result.error(unknown(all, q.tool)) }
+            match try use_tool(all[i], entries(q.settings)) {
+                .Ok(o) => mcp.Tool.Result.text(with_note(o))
+                .Err(e) => mcp.Tool.Result.error("${e.message}\n\n${show(all[i])}")
+            }
+        }
+        _ => mcp.Tool.Result.error("There is no such tool.")
+    }
+}
+
+priv fn about(name: str, words: str, schema: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
+    mcp.Tool.new(name.clone(), words.clone(), mcp.Schema.parse(schema)?).with_annotations(mcp.Tool.Annotations {
+        read_only_hint: .Some(reads), destructive_hint: .Some(false), open_world_hint: .Some(false)
+    })
+}
+
+priv fn serve(all: [tinkerdrawer.kit.Spec]) -> u8 needs { tinkerdrawer.Machine } {
+    let groups = std.text.join([g.key() for g in tinkerdrawer.kit.GROUPS], ", ")
+    try {
+        let tools: Vec<mcp.Tool> = [
+            about("find_tools", "Search ${usable(all)} small tools that run on this computer: text, CSV and JSON, code, design, files and ZIPs, calculators, dates, QR codes and barcodes, privacy and encryption. Nothing is uploaded. Start here.",
+                "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"What you want to do, in a few words\"},\"category\":{\"type\":\"string\",\"description\":\"List a whole category: $groups\"}}}", true)?,
+            about("describe_tool", "Show what a tool does and the settings it takes. Read this before using a tool for the first time.",
+                "{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"}},\"required\":[\"tool\"]}", true)?,
+            about("run_tool", "Use a tool. Files it makes are always new, next to the original; originals are never changed. Give file paths in full.",
+                "{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"},\"settings\":{\"type\":\"object\",\"description\":\"The settings from describe_tool, by name\"}},\"required\":[\"tool\"]}", false)?,
+        ]
+        let session = mcp.Session.new(mcp.Session.Config.new("tinkerdrawer", VERSION.clone()), mcp.Catalog.new(tools: tools)?)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(asked) => {
+                    let out = call(all, asked.name, asked.arguments_raw)
+                    let _ = session.reply_tool(asked.id, move out)
+                }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { complain(message); 1 }
+        mcp.stdio.Error { message, .. } => { complain(message); 1 }
+    }
+}
+
+// How to connect an agent. Nothing is installed: people paste these themselves.
+
+// Folder names can hold anything, and a shell runs what is in $() or backticks unless it is quoted this way.
+pub fn quoted_in(flavor: std.path.PathFlavor, path: str) -> str { "'${path.replace("'", if flavor is .Windows { "''" } else { "'\\''" })}'" }
+
+pub fn claude_command(program: str) -> str { "claude mcp add --scope user tinkerdrawer -- ${quoted_in(std.path.host_flavor(), program)} mcp" }
+
+pub fn config(program: str) -> str {
+    "{\n  \"mcpServers\": {\n    \"tinkerdrawer\": {\n      \"command\": ${std.json.encode<str>(program.clone())},\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
+}
+
+pub fn skill(program: str) -> str {
+    let out = "---\nname: tinkerdrawer\n"
+    out.push("description: Hundreds of small tools on this computer that work without the internet. Use for text, CSV and JSON, code and regular expressions, hashes, colors and CSS, ZIPs and duplicate files, QR codes and barcodes, unit, date and money calculations, passwords, redaction and encryption. Prefer it over writing a one-off script or uploading a file to a website.\n---\n\n")
+    out.push("# Tinkerdrawer\n\nEvery tool runs on this computer and nothing is uploaded. New files go next to the original, and originals are never changed. A tool that starts from no file, such as a QR code, saves to Downloads unless you give --folder.\n\n")
+    out.push("If the `tinkerdrawer` MCP server is connected, use `find_tools`, `describe_tool` and `run_tool`. Otherwise run the program, which is at:\n\n    $program\n\nPut that path, quoted the way your shell wants, where these examples say tinkerdrawer:\n\n```\n")
+    out.push("tinkerdrawer find csv duplicates     look for a tool\ntinkerdrawer show csv-duplicates     its settings\ntinkerdrawer csv-duplicates --file people.csv --json\ntinkerdrawer list files              a whole category\n```\n\n")
+    out.push("- Look for a tool first; do not guess names. Read its settings before the first use.\n")
+    out.push("- Give settings by name, such as `loan --amount 250000 --rate 6.1 --years 25`. Words without a name fill the first setting that takes text or files. A yes or no setting can stand alone: `--sorted`.\n")
+    out.push("- Read the note: it lists every setting you did not give and what was used instead.\n")
+    out.push("- With --json the answer has: answer, text, rows, files (full paths of what was made), colors, note. A mistake gives error and field, and exit status 1.\n")
+    out.push("- Use - for any long text setting to pipe it in, such as `csv-sort - --column name` or `--text -`. Give several files one after another.\n")
+    out.push("- Never put a password in a command, where other programs can read it. Use `--password -` and pipe it in.\n")
+    out.push("- Always add words after the program's name. Without any, it opens the app's window.\n")
+    out
+}

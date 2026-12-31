@@ -1,0 +1,196 @@
+/// The time in other places. Windows has no zone files that a program can read, so the table in
+/// `zones.blood` is used on every system, and all three give the same answers.
+namespace tinkerdrawer.clock
+
+/// "now", seconds since 1970, or the clock on the wall in `from`.
+pub enum When {
+    Now
+    Unix(i64)
+    /// Seconds since 1970 as if the wall clock showed UTC.
+    Wall(i64)
+}
+
+pub struct Place {
+    pub name: str
+    pub zone: str
+    pub y: i64
+    pub mo: i64
+    pub d: i64
+    pub h: i64
+    pub mi: i64
+    pub s: i64
+    pub offset: i64
+    /// Only where the clocks are further back at some other time of the year.
+    pub dst: bool
+}
+
+pub struct Moment { pub unix: i64, pub here: Place, pub rows: Vec<Place>, pub warning: str }
+
+priv struct Zone {
+    name: str
+    /// `.None` is this computer's own zone.
+    fixed: Option<i64>
+    /// When each offset starts, and the offset, in seconds.
+    changes: Vec<(i64, i64)> = []
+}
+
+priv const DAY: i64 = 86400
+/// The last whole year in the table. Later years follow the same rules, 28 years on, when the
+/// calendar repeats itself.
+priv const LAST: i64 = 2145916800
+priv const CYCLE: i64 = 883612800
+
+/// Names people use that are not the last part of a zone's own name.
+priv const NICKNAMES: [(str, str); 45] = [
+    ("et", "America/New_York"), ("eastern", "America/New_York"), ("ct", "America/Chicago"), ("central", "America/Chicago")
+    ("mt", "America/Denver"), ("mountain", "America/Denver"), ("pt", "America/Los_Angeles"), ("pacific", "America/Los_Angeles")
+    ("san francisco", "America/Los_Angeles"), ("seattle", "America/Los_Angeles"), ("las vegas", "America/Los_Angeles"), ("san diego", "America/Los_Angeles")
+    ("washington", "America/New_York"), ("boston", "America/New_York"), ("miami", "America/New_York"), ("atlanta", "America/New_York")
+    ("houston", "America/Chicago"), ("dallas", "America/Chicago"), ("austin", "America/Chicago"), ("montreal", "America/Toronto")
+    ("rio de janeiro", "America/Sao_Paulo"), ("brasilia", "America/Sao_Paulo")
+    ("india", "Asia/Kolkata"), ("mumbai", "Asia/Kolkata"), ("delhi", "Asia/Kolkata"), ("new delhi", "Asia/Kolkata"), ("bangalore", "Asia/Kolkata")
+    ("china", "Asia/Shanghai"), ("beijing", "Asia/Shanghai"), ("shenzhen", "Asia/Shanghai"), ("japan", "Asia/Tokyo"), ("osaka", "Asia/Tokyo")
+    ("abu dhabi", "Asia/Dubai"), ("mecca", "Asia/Riyadh"), ("jeddah", "Asia/Riyadh"), ("doha", "Asia/Qatar"), ("islamabad", "Asia/Karachi"), ("lahore", "Asia/Karachi")
+    ("uk", "Europe/London"), ("edinburgh", "Europe/London"), ("geneva", "Europe/Zurich"), ("barcelona", "Europe/Madrid"), ("milan", "Europe/Rome"), ("munich", "Europe/Berlin")
+    ("cape town", "Africa/Johannesburg")
+]
+
+priv fn digit36(b: u8) -> i64 { if b >= 'a' { (b - 'a').to_i64() + 10 } else { (b - '0').to_i64() } }
+
+priv fn base36(s: str) -> i64 {
+    let minus = s.starts_with("-")
+    let n: i64 = 0
+    for i in (if minus { 1u64 } else { 0u64 })..s.len() { n = n * 36 + digit36(s.byte(i)) }
+    if minus { -n } else { n }
+}
+
+priv fn number(s: str) -> i64 { (try std.num.parse_i64(s)).ok() ?? 0 }
+
+/// The table's line as a zone. The first offset holds for all time before the first change.
+priv fn read_zone(name: str, line: str) -> Zone {
+    let words = std.text.split(line, " ")
+    let changes: Vec<(i64, i64)> = [(std.i64.MIN, number(words[0]) * 60)]
+    for i in 1..words.len() {
+        let parts = std.text.split(words[i], ":")
+        changes.push((base36(parts[0]) * 60, number(parts[1]) * 60))
+    }
+    Zone { name: name.clone(), fixed: .None, changes }
+}
+
+priv fn table(wanted: str) -> Option<Zone> {
+    for line in ZONES {
+        let halves = std.text.split(line, "|")
+        for name in std.text.split(halves[0], ",") {
+            let lower = std.text.lower(name)
+            if lower == wanted || lower.ends_with("/$wanted") { return .Some(read_zone(name, halves[1])) }
+        }
+    }
+    .None
+}
+
+/// "+05:30" or "-3" in seconds.
+priv fn offset_named(s: str) -> Option<i64> {
+    let rest = s[1..].clone()
+    let parts = std.text.split(rest, ":")
+    if parts.len() > 2 { return .None }
+    for p in parts {
+        if p.is_empty() || p.len() > 2 { return .None }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return .None } }
+    }
+    let minutes = if parts.len() > 1 { number(parts[1]) } else { 0 }
+    let seconds = number(parts[0]) * 3600 + minutes * 60
+    if seconds > 18 * 3600 || minutes > 59 { return .None }
+    .Some(if s.starts_with("-") { -seconds } else { seconds })
+}
+
+/// "Paris", "new york", "Asia/Tokyo", "+05:30", or nothing for this computer's own zone.
+priv fn zone_named(typed: str) -> Option<Zone> {
+    let name = std.text.lower(typed.trim())
+    if name.is_empty() || name == "here" || name == "local" { return .Some(Zone { name: "here", fixed: .None }) }
+    if name == "utc" || name == "gmt" || name == "z" { return .Some(Zone { name: "UTC", fixed: .Some(0) }) }
+    let offset = if name.starts_with("utc") || name.starts_with("gmt") { name[3..].clone() } else { name.clone() }
+    if offset.starts_with("+") || offset.starts_with("-") {
+        let .Some(n) = offset_named(offset) else { return .None }
+        return .Some(Zone { name: typed.trim().clone(), fixed: .Some(n) })
+    }
+    for n in NICKNAMES { if n.0 == name { return table(std.text.lower(n.1)) } }
+    table(name.replace(" ", "_"))
+}
+
+priv fn offset_at(z: Zone, unix: i64) -> i64 needs { std.sys.Clock } {
+    if z.fixed is .Some(n) { return n }
+    let t = unix
+    if t >= LAST { t = LAST - CYCLE + (t - LAST) % CYCLE }
+    if z.changes.is_empty() {
+        // Systems only know their own rules from 1970 on.
+        return (try std.sys.Clock.zone_offset(std.time.Timestamp { ns: std.num.max<i64>(t, 0) * 1_000_000_000 })).ok() ?? 0
+    }
+    let now = z.changes[0].1
+    for c in z.changes { if c.0 <= t { now = c.1 } }
+    now
+}
+
+priv fn shown_in(unix: i64, z: Zone, name: str) -> Place needs { std.sys.Clock } {
+    let offset = offset_at(z, unix)
+    let local = unix + offset
+    let day = std.i64.div_floor(local, DAY)
+    let seconds = local - day * DAY
+    let date = std.time.civil_from_days(day)
+    let dst = false
+    for step in 1..4 {
+        for near in [unix - step.to_i64() * 61 * DAY, unix + step.to_i64() * 61 * DAY] { if offset_at(z, near) < offset { dst = true } }
+    }
+    // A zone that moved its clocks for good looks the same from one side only.
+    if dst && offset_at(z, unix - 365 * DAY) < offset && offset_at(z, unix + 365 * DAY) == offset && offset_at(z, unix + 183 * DAY) == offset { dst = false }
+    Place {
+        name: name.clone(), zone: z.name.clone(), y: date.year.to_i64(), mo: date.month.to_i64(), d: date.day.to_i64()
+        h: seconds / 3600, mi: seconds / 60 % 60, s: seconds % 60, offset, dst
+    }
+}
+
+/// The moment at which the clock in `z` reads `wall`, and what is odd about it.
+priv fn moment_of(wall: i64, z: Zone) -> (i64, str) needs { std.sys.Clock } {
+    let before = offset_at(z, wall - DAY)
+    let after = offset_at(z, wall + DAY)
+    let early = wall - std.num.max(before, after)
+    let late = wall - std.num.min(before, after)
+    let first = offset_at(z, early) == wall - early
+    let second = offset_at(z, late) == wall - late
+    if first && second && early != late { return (early, "The clocks go back then, so that time happens twice there. The first one is used.") }
+    if first { return (early, "") }
+    if second { return (late, "") }
+    (wall - before, "The clocks jump forward then, so that time does not happen there. The time shown is just after the jump.")
+}
+
+priv fn known(typed: str) -> Zone fails { tinkerdrawer.kit.Problem } {
+    let .Some(z) = zone_named(typed) else { fail tinkerdrawer.kit.problem("I do not know the place \"$typed\". Try a big city, such as London, or a zone such as +05:30.") }
+    z
+}
+
+/// The seconds that a wall clock counts from 1970 to a date and time.
+pub fn wall(date: std.time.Date, h: i64, mi: i64, s: i64) -> i64 { std.time.days_from_civil(date) * DAY + h * 3600 + mi * 60 + s }
+
+pub fn moment(asked: When, from: str, to: [str]) -> Moment needs { std.sys.Clock } fails { tinkerdrawer.kit.Problem } {
+    let home = known(from)?
+    let (unix, warning) = match asked {
+        .Now => (std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000), "")
+        .Unix(n) => (n, "")
+        .Wall(w) => moment_of(w, home)
+    }
+    let rows: Vec<Place> = []
+    for name in to { rows.push(shown_in(unix, known(name)?, name)) }
+    Moment { unix, here: shown_in(unix, home, from), rows, warning }
+}
+
+/// Today's date here.
+pub fn today() -> std.time.Date needs { std.sys.Clock } {
+    let now = std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000)
+    std.time.civil_from_days(std.i64.div_floor(now + offset_at(Zone { name: "here", fixed: .None }, now), DAY))
+}
+
+/// The day a moment falls on here, as 2026-12-31.
+pub fn day_words(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let seconds = std.i64.div_floor(t.ns, 1_000_000_000)
+    let d = std.time.civil_from_days(std.i64.div_floor(seconds + offset_at(Zone { name: "here", fixed: .None }, seconds), DAY))
+    tinkerdrawer.tools.everyday.iso(d)
+}

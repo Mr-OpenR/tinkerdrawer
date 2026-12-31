@@ -1,0 +1,226 @@
+namespace tinkerdrawer.tools.files
+
+priv fn spec(id: str, name: str, summary: str, keywords: str, go: str, move fields: Vec<tinkerdrawer.kit.Field>) -> tinkerdrawer.kit.Spec {
+    tinkerdrawer.kit.Spec { id: id.clone(), name: name.clone(), group: .Files, summary: summary.clone(), keywords: keywords.clone(), go: go.clone(), fields }
+}
+
+priv fn one_file(label: str = "File", takes: str = "") -> tinkerdrawer.kit.Field { tinkerdrawer.kit.file("file", label, takes) }
+priv fn the_files() -> tinkerdrawer.kit.Field { tinkerdrawer.kit.files("files", "Files") }
+
+/// One way of renaming: the same tool as "batch-rename", asking only what that way needs.
+priv fn renaming(id: str, name: str, summary: str, how: str, move fields: Vec<tinkerdrawer.kit.Field>) -> tinkerdrawer.kit.Spec {
+    let s = spec(id, name, summary, "bulk rename many files copies", "Make renamed copies", fields)
+    s.of = "batch-rename"
+    s.preset.push(("how", how.clone()))
+    s
+}
+
+priv fn preview_only() -> tinkerdrawer.kit.Field { tinkerdrawer.kit.switch("preview", "Only show the new names") }
+
+pub fn specs() -> Vec<tinkerdrawer.kit.Spec> {
+    let info = spec("file-info", "File details", "See what a file really is, its size, dates and fingerprint", "inspect metadata type signature properties", "Look at it",
+        [one_file(), tinkerdrawer.kit.choice("show", "Show", ["Everything", "Only the kind of file"])])
+    let checksum = spec("checksum", "File fingerprint (checksum)", "Work out a file's checksum and compare it with the one you expect", "hash sha256 sha1 md5 sha512 verify download integrity", "Work it out",
+        [one_file(), tinkerdrawer.kit.choice("kind", "Kind", ["SHA-256", "SHA-1", "MD5", "SHA-512"]), tinkerdrawer.kit.line("expected", "It should be").maybe().hinted("Paste the checksum from the website")])
+    let folder = spec("folder-size", "What takes up space", "See which things in a folder are the biggest", "disk usage size analyzer storage full", "Measure it",
+        [tinkerdrawer.kit.folder("folder", "Folder"), tinkerdrawer.kit.choice("show", "Show", ["Biggest items", "Biggest files", "Kinds of file", "List of files", "Empty folders"])])
+    [
+        spec("zip-files", "Make a ZIP", "Pack files and folders into one file that is easy to send", "compress archive bundle email", "Make the ZIP",
+            [tinkerdrawer.kit.files("files", "Files and folders"), tinkerdrawer.kit.line("name", "Name", "Archive")])
+        spec("unzip", "Open a ZIP", "Unpack a ZIP, or just some of its files, into a new folder", "extract unzip decompress archive", "Unpack it",
+            [one_file("ZIP file", "zip"), tinkerdrawer.kit.line("only", "Only these").maybe().hinted("Such as *.jpg or a name. Commas between several")])
+        spec("list-zip", "Look inside a ZIP", "See what a ZIP holds without unpacking it", "browse archive contents preview", "Look inside",
+            [one_file("ZIP file", "zip")])
+        info.clone()
+        info.variant("file-type", "What kind of file is this", "Find a file's real type from its contents, not its name", [("show", "Only the kind of file")])
+        checksum.clone()
+        checksum.variant("sha256", "SHA-256 checksum", "Get the SHA-256 fingerprint of a file", [("kind", "SHA-256")])
+        checksum.variant("md5", "MD5 checksum", "Get the MD5 fingerprint of a file, to check older downloads", [("kind", "MD5")])
+        spec("hex-view", "View a file as hex", "Look at the raw bytes of any file and search them", "hexadecimal binary bytes dump viewer", "Show the bytes",
+            [
+                one_file(), tinkerdrawer.kit.number("from", "Start at byte", "0"), tinkerdrawer.kit.number("length", "How many bytes", "512")
+                tinkerdrawer.kit.line("find", "Search for").maybe().hinted("Text, or bytes written as 0x89 50 4e")
+            ])
+        spec("compare-files", "Compare two files", "Check whether two files are exactly the same", "identical diff byte verify", "Compare",
+            [tinkerdrawer.kit.file("first", "First file"), tinkerdrawer.kit.file("second", "Second file")])
+        spec("compare-folders", "Compare two folders", "Find files that are missing or changed between two folders", "diff sync backup check", "Compare",
+            [tinkerdrawer.kit.folder("first", "First folder"), tinkerdrawer.kit.folder("second", "Second folder")])
+        folder.clone()
+        folder.variant("largest-files", "Find the biggest files", "List the largest files anywhere in a folder", [("show", "Biggest files")])
+        folder.variant("folder-overview", "Count files by type", "See how many files of each kind a folder holds", [("show", "Kinds of file")])
+        folder.variant("list-files", "List the files in a folder", "Get the name of every file in a folder as text", [("show", "List of files")])
+        folder.variant("empty-folders", "Find empty folders", "List the folders that have nothing in them", [("show", "Empty folders")])
+        spec("find-duplicates", "Find duplicate files", "Find files with identical contents. Nothing is deleted", "duplicate same copies clean space", "Find them",
+            [tinkerdrawer.kit.folder("folder", "Folder")])
+        renaming("batch-rename", "Rename many files", "Make copies of many files with new names from your own pattern", "Pattern",
+            [the_files(), tinkerdrawer.kit.line("pattern", "New name", "{name} {n}").hinted("{name} {n} {date} {folder}"), tinkerdrawer.kit.number("start", "First number", "1"), preview_only()])
+        renaming("rename-replace", "Replace words in file names", "Make copies with a word in their names swapped for another", "Replace",
+            [the_files(), tinkerdrawer.kit.line("find", "Replace").maybe().hinted("A word, a mark or a space"), tinkerdrawer.kit.line("with", "With").maybe(), preview_only()])
+        renaming("rename-add-text", "Add text to file names", "Make copies with your words before or after each name", "Add",
+            [the_files(), tinkerdrawer.kit.line("before", "Before the name").maybe(), tinkerdrawer.kit.line("after", "After the name").maybe(), preview_only()])
+        renaming("rename-number", "Number your files", "Make copies named like Photo 01, Photo 02 and so on", "Number",
+            [the_files(), tinkerdrawer.kit.line("title", "Name", "Photo"), tinkerdrawer.kit.number("start", "First number", "1"), preview_only()])
+        renaming("rename-date", "Put the date in file names", "Make copies that start with the day each file was last changed", "Date",
+            [the_files(), preview_only()])
+        renaming("rename-lowercase", "Tidy file names", "Make copies with small letters and dashes instead of spaces", "Tidy",
+            [the_files(), preview_only()])
+    ]
+}
+
+pub fn run(id: str, a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    match id {
+        "zip-files" => tinkerdrawer.archive.make(a.files("files"), a.get("name"))?
+        "unzip" => tinkerdrawer.archive.unzip(a.get("file"), a.get("only"))?
+        "list-zip" => tinkerdrawer.archive.list(a.get("file"))?
+        "file-info" => tinkerdrawer.files.info(a.get("file"), a.get("show") == "Only the kind of file")?
+        "checksum" => checksum(a)?
+        "hex-view" => hex_view(a)?
+        "compare-files" => tinkerdrawer.files.compare(a.get("first"), a.get("second"))?
+        "compare-folders" => tinkerdrawer.folders.compare(a.get("first"), a.get("second"))?
+        "folder-size" => tinkerdrawer.folders.measure(a.get("folder"), a.get("show"))?
+        "find-duplicates" => tinkerdrawer.folders.duplicates(a.get("folder"))?
+        "batch-rename" => rename(a)?
+        _ => fail tinkerdrawer.kit.problem("This tool is missing.")
+    }
+}
+
+priv fn checksum(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let out = tinkerdrawer.kit.answer(tinkerdrawer.files.hash(a.get("file"), a.get("kind"))?)
+    let expected = std.text.join(std.text.split_whitespace(std.text.lower(a.get("expected"))), "")
+    if !expected.is_empty() {
+        let same = expected == out.answer
+        let length = out.answer.len()
+        out.row(a.get("kind"), out.answer)
+        out.answer = if same { "It matches" } else { "It does NOT match" }
+        if !same { out.note = if expected.len() != length { "What you pasted is the wrong length for ${a.get("kind")}. Check which kind it is." } else { "The file may be damaged or not the one you meant to download." } }
+    }
+    out
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
+    else { .None }
+}
+
+/// What to search for: text as it is, or bytes written after "0x". `.None` for bytes that are not whole.
+pub fn needle(find: str) -> Option<Vec<u8>> {
+    if !find.starts_with("0x") { return .Some(std.bytes.of_str(find)) }
+    let digits = find.replace("0x", "").replace(" ", "").replace(",", "")
+    if digits.is_empty() || digits.len() % 2 != 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < digits.len() {
+        let .Some(high) = nibble(digits.byte(i)) else { return .None }
+        let .Some(low) = nibble(digits.byte(i + 1)) else { return .None }
+        out.push(high * 16 + low)
+        i += 2
+    }
+    .Some(out)
+}
+
+priv fn hex_view(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let from = a.whole("from", 0, 1_000_000_000_000)?
+    let length = a.whole("length", 1, 65536)?
+    let find: Vec<u8> = []
+    if !a.get("find").is_empty() {
+        let .Some(bytes) = needle(a.get("find")) else { fail tinkerdrawer.kit.wrong("find", "Write bytes as pairs, such as 0x89 50 4e 47.") }
+        find = bytes
+    }
+    tinkerdrawer.files.hex(a.get("file"), from.to_u64(), length.to_u64(), find.view_of())?
+}
+
+/// What one renaming asks for.
+pub struct Renaming {
+    pub how: str
+    pub pattern: str = ""
+    pub find: str = ""
+    pub with: str = ""
+    pub before: str = ""
+    pub after: str = ""
+    pub title: str = ""
+    pub start: u64 = 1
+}
+
+priv fn padded(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+/// The new name for each path, in order. `dates` holds each file's day, for those that ask for it.
+pub fn new_names(paths: [str], dates: [str], r: Renaming) -> Vec<str> fails { tinkerdrawer.kit.Problem } {
+    let out: Vec<str> = []
+    let taken: Set<str> = Set.new()
+    let last = r.start + paths.len()
+    let width: u64 = std.num.max(2, "${last - std.num.min(last, 1)}".len())
+    for i in 0..paths.len() {
+        let full = tinkerdrawer.paths.leaf(paths[i])
+        let (name, last_part) = tinkerdrawer.paths.stem_and_ending(full)
+        let ending = if last_part.is_empty() { "" } else { ".$last_part" }
+        let number = padded(r.start + i, width)
+        let day = if i < dates.len() { dates[i].clone() } else { "" }
+        let parent = tinkerdrawer.paths.leaf(tinkerdrawer.paths.folder(paths[i]))
+        let next = match r.how {
+            "Replace" => if r.find.is_empty() { name.clone() } else { name.replace(r.find, r.with) }
+            "Add" => "${r.before}$name${r.after}"
+            "Number" => "${r.title} $number"
+            "Date" => "$day $name"
+            "Tidy" => std.text.join(std.text.split_whitespace(std.text.lower(name).replace("_", " ")), "-")
+            _ => fill(r.pattern, name, number, day, parent)
+        }
+        if next.trim().is_empty() || next.trim() == "." || next.trim() == ".." { fail tinkerdrawer.kit.problem("\"$full\" would be left with no name. Change what you asked for.") }
+        let clean = tinkerdrawer.paths.clean_name(next)
+        let new = "$clean${if r.how == "Tidy" { std.text.lower(ending) } else { ending }}"
+        // Two files must not end up with one name. Windows and most Macs see "A.txt" and "a.txt" as the same.
+        let stem = new[0..new.len() - ending.len()].clone()
+        let kept = new[stem.len()..].clone()
+        let n: u64 = 2
+        while !taken.insert(std.text.lower(new)) {
+            new = "$stem $n$kept"
+            n += 1
+        }
+        if new.len() > 250 { fail tinkerdrawer.kit.problem("The new name for \"$full\" is too long.") }
+        out.push(new)
+    }
+    out
+}
+
+/// Puts the parts into a pattern. What a file is called is never read as part of the pattern.
+priv fn fill(pattern: str, name: str, number: str, day: str, parent: str) -> str {
+    let pieces = std.text.split(pattern, "{")
+    let out = pieces[0].clone()
+    for i in 1..pieces.len() {
+        let p = pieces[i].clone()
+        if p.starts_with("name}") { out.push(name); out.push(p[5..]) }
+        else if p.starts_with("n}") { out.push(number); out.push(p[2..]) }
+        else if p.starts_with("date}") { out.push(day); out.push(p[5..]) }
+        else if p.starts_with("folder}") { out.push(parent); out.push(p[7..]) }
+        else { out.push("{"); out.push(p) }
+    }
+    out
+}
+
+priv fn rename(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let paths = a.files("files")
+    if a.get("how") == "Replace" && a.get("find").is_empty() { fail tinkerdrawer.kit.wrong("find", "Say what to replace.") }
+    let dates = tinkerdrawer.folders.dates(paths)?
+    let start: u64 = if a.get("start").trim().is_empty() { 1 } else { a.whole("start", 0, 1_000_000_000)?.to_u64() }
+    let names = new_names(paths, dates, Renaming {
+        how: a.get("how"), pattern: a.get("pattern"), find: a.get("find"), with: a.get("with")
+        before: a.get("before"), after: a.get("after"), title: a.get("title"), start
+    })?
+    let lines: Vec<str> = []
+    for i in 0..paths.len() {
+        lines.push("${tinkerdrawer.paths.leaf(paths[i])}  →  ${names[i]}")
+    }
+    let out = tinkerdrawer.kit.Out {}
+    if !a.on("preview") {
+        out = tinkerdrawer.folders.copies(paths, names)?
+        out.note = "Your files keep their old names. The renamed ones are copies."
+    }
+    out.answer = "${names.len()} ${if names.len() == 1 { "name" } else { "names" }}"
+    out.text = std.text.join(lines, "\n")
+    out
+}

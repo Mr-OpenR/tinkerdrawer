@@ -1,0 +1,48 @@
+namespace tinkerdrawer.paths
+
+test "paths are taken apart the way each system writes them" {
+    assert leaf_in(.Windows, "C:\\Users\\ann\\a b.txt") == "a b.txt" && folder_in(.Windows, "C:\\Users\\ann\\a b.txt") == "C:\\Users\\ann"
+    assert leaf_in(.Windows, "C:/Users/ann/x.csv") == "x.csv"
+    assert leaf_in(.Posix, "/home/ann/a\\b.txt") == "a\\b.txt" && folder_in(.Posix, "/home/ann/x") == "/home/ann"
+    assert folder_in(.Posix, "x") == "." && folder_in(.Posix, "/x") == "/"
+}
+
+test "names are split at the last dot, and hidden files have no ending" {
+    assert stem_and_ending("a.tar.gz") == ("a.tar", "gz") && stem_and_ending(".env") == (".env", "")
+    assert stem_and_ending(".a.txt") == (".a", "txt") && stem_and_ending("plain") == ("plain", "")
+}
+
+test "a name can be stored on every system" {
+    assert clean_name("../..\\a:b*?\"<>|") == "..-..-a-b------" && clean_name("  ") == "Untitled" && clean_name("..") == "Untitled"
+    assert clean_name("nul") == "_nul" && clean_name("COM1.txt") == "_COM1.txt" && clean_name("common") == "common"
+    assert clean_name("end. ") == "end" && clean_name("tab\there\n") == "tabhere" && clean_name("Zoë 日本") == "Zoë 日本"
+}
+
+test "sizes are written the way people read them" {
+    assert size_words(1) == "1 byte" && size_words(999) == "999 bytes" && size_words(1500) == "1.5 KB" && size_words(999_999) == "1 MB" && size_words(5_000_000_000) == "5 GB"
+}
+
+test "saving never replaces a file and leaves nothing behind" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let folder = dir.path().clone()
+        let one = (try save(folder, "a/b", "txt", std.bytes.of_str("1").view_of())).ok() ?? ""
+        let two = (try save(folder, "a/b", "txt", std.bytes.of_str("2").view_of())).ok() ?? ""
+        assert leaf(one) == "a-b.txt" && leaf(two) == "a-b 2.txt"
+        assert ((try std.sys.Fs.read_text(one)).ok() ?? "") == "1" && ((try std.sys.Fs.read_text(two)).ok() ?? "") == "2"
+        let left = (try std.sys.Fs.list(folder)).ok() ?? []
+        assert left.len() == 2
+        assert (try save(join(folder, "missing"), "x", "txt", std.bytes.of_str("1").view_of())).is_err()
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "only this app's own unfinished files are ever removed" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let folder = dir.path().clone()
+        let mine = (try temp(folder)).ok() ?? ""
+        assert is_temp(mine) && !is_temp(folder) && !is_temp(join(folder, ".tinkerdrawer-x.tmp")) && !is_temp(leaf(mine))
+        assert (try dir.close()).is_ok()
+    }
+}

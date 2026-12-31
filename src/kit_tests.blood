@@ -1,0 +1,102 @@
+namespace tinkerdrawer.kit
+
+priv fn tip() -> Spec {
+    Spec {
+        id: "t", name: "T", group: .Numbers, summary: "s"
+        fields: [number("bill", "Bill"), choice("to", "Round to", ["Nothing", "Whole"]), switch("tax", "Tax"), line("memo", "Memo").maybe()]
+    }
+}
+
+priv fn refused(given: [(str, str)]) -> str {
+    match try prepare(tip(), given) { .Ok(_) => "accepted", .Err(e) => e.field.clone() }
+}
+
+test "answers are filled in and checked the same way for everyone" {
+    let .Ok(a) = try prepare(tip(), [("bill", "$1,250.50"), ("to", "whole"), ("tax", "true")]) else { assert false; return }
+    assert a.num("bill") == 1250.5 && a.get("to") == "Whole" && a.on("tax") && a.get("memo") == ""
+    assert refused([]) == "bill"
+    assert refused([("bill", "ten")]) == "bill"
+    assert refused([("bill", "1"), ("to", "Half")]) == "to"
+    assert refused([("bill", "1"), ("bil", "1")]) == "bil"
+}
+
+test "a variation settles its fields and stops asking for them" {
+    let v = tip().variant("whole", "Whole", "s", [("to", "Whole")]).shown_in(.Money)
+    assert v.of == "t" && v.fields.len() == 3 && v.group == .Money && v.made_in == .Some(.Numbers)
+    let .Ok(a) = try prepare(v, [("bill", "2")]) else { assert false; return }
+    assert a.get("to") == "Whole"
+}
+
+test "numbers are written the way people write them" {
+    assert pretty(1234567.891) == "1,234,567.89" && pretty(-0.5) == "-0.5" && pretty(100.0) == "100" && pretty(0.05) == "0.05"
+    assert pretty(0.001) == "0" && pretty(1.999, 0) == "2" && pretty(3.14159, 4) == "3.1416"
+    assert money(5.0) == "5.00" && money(5.5) == "5.50" && money(1234.567) == "1,234.57"
+}
+
+test "every tool follows the rules that the window and the agents count on" {
+    let all = tinkerdrawer.registry.all()
+    let bad: Vec<str> = []
+    for i in 0..all.len() {
+        let s = all[i]
+        if tinkerdrawer.registry.find(all, s.id) != .Some(i) { bad.push("${s.id}: two tools have this id") }
+        for c in s.id.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { bad.push("${s.id}: bad id"); break } }
+        if s.name.is_empty() || s.name.len() > 34 { bad.push("${s.id}: name is empty or over 34 letters") }
+        if s.summary.is_empty() || s.summary.len() > 90 || s.summary.ends_with(".") { bad.push("${s.id}: summary is empty, over 90 letters or ends with a full stop") }
+        if !s.of.is_empty() && tinkerdrawer.registry.find(all, s.of).is_none() { bad.push("${s.id}: ${s.of} does not exist") }
+        let keys: Vec<str> = []
+        for f in s.fields {
+            if keys.contains(f.key) || f.key.is_empty() || f.label.is_empty() { bad.push("${s.id}: field ${f.key}") }
+            if f.kind == .Choice && f.choices.len() < 2 { bad.push("${s.id}: ${f.key} has nothing to choose") }
+            keys.push(f.key.clone())
+        }
+    }
+    assert std.text.join(bad, "\n") == ""
+}
+
+test "the text people paste into an agent names this program" {
+    let program = "C:\\Program Files\\Tinker \"drawer\"\\tinkerdrawer.exe"
+    let parsed = try std.json.decode<std.json.Value>(tinkerdrawer.cli.config(program))
+    assert parsed.is_ok()
+    let plain = "/opt/tinkerdrawer"
+    assert tinkerdrawer.cli.claude_command(plain) == "claude mcp add --scope user tinkerdrawer -- '$plain' mcp"
+    let skill = tinkerdrawer.cli.skill(plain)
+    assert skill.starts_with("---\nname: tinkerdrawer\n") && skill.contains("    $plain\n")
+}
+
+test "a folder name cannot run as a command when the text is pasted" {
+    let odd = "/A \"b\" $$(touch x) it's/app"
+    assert tinkerdrawer.cli.quoted_in(.Posix, odd) == "'/A \"b\" $$(touch x) it'\\''s/app'"
+    // PowerShell writes a quote inside quotes twice.
+    assert tinkerdrawer.cli.quoted_in(.Windows, odd) == "'/A \"b\" $$(touch x) it''s/app'"
+}
+
+test "a password read from another command loses only its line end" {
+    assert tinkerdrawer.cli.first_line("se cret \r\n") == "se cret " && tinkerdrawer.cli.first_line("a\nb") == "a" && tinkerdrawer.cli.first_line("") == ""
+}
+
+test "typed paths are found from the home folder and from here" {
+    let whole = if std.path.host_flavor() is .Windows { "C:\\x\\a.txt" } else { "/x/a.txt" }
+    assert tinkerdrawer.cli.whole(whole, "H", "D") == whole
+    assert tinkerdrawer.cli.whole("~/a.txt", "H", "D") == tinkerdrawer.paths.join("H", "a.txt") && tinkerdrawer.cli.whole("a.txt", "H", "D") == tinkerdrawer.paths.join("D", "a.txt")
+}
+
+test "a tool gets the same number that was checked" {
+    let s = Spec { id: "x", name: "X", group: .Numbers, summary: "x", keywords: "", fields: [number("n", "Number", "1")] }
+    let .Ok(a) = try prepare(s, [("n", " 1,234.5 ")]) else { assert false; return }
+    assert a.get("n") == "1234.5"
+    assert without_commas("12,34,567.5") == .Some("1234567.5")
+    for odd in ["nan", "inf", "-infinity", "1e999", "8,5", "0,500", "1,2345", ",5"] {
+        let bad = try prepare(s, [("n", odd.clone())])
+        assert bad.is_err()
+    }
+}
+
+test "sample text from a form is never used for somebody who cannot see the form" {
+    let all = tinkerdrawer.registry.all()
+    let sort = all[tinkerdrawer.registry.find(all, "csv-sort") ?? 0].clone()
+    let (settings, assumed) = tinkerdrawer.cli.without_samples(sort, [("column", "name")])
+    for g in settings { assert g.0 == "column" || g.1.is_empty() }
+    assert (try prepare(sort, settings)).is_err()
+    let said = std.text.join(assumed, "; ")
+    assert said.contains("order") && !said.contains("column")
+}

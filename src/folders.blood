@@ -1,0 +1,220 @@
+/// Looking through folders. Links are counted but never followed, so a loop cannot trap it.
+namespace tinkerdrawer.folders
+
+pub struct Found {
+    pub path: str
+    /// Where it is under the folder, with "/" on every system. Empty for the thing that was asked for.
+    pub inside: str
+    pub size: u64
+    pub hidden: bool
+}
+
+pub struct Tree {
+    pub files: Vec<Found> = []
+    /// Folders with nothing in them.
+    pub empty: Vec<str> = []
+    pub links: u64 = 0
+    pub unread: u64 = 0
+}
+
+/// Every file in a folder, or the one file.
+pub fn under(path: str, field: str = "files") -> Tree needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let .Ok(top) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { fail tinkerdrawer.kit.wrong(field, "\"${tinkerdrawer.paths.leaf(path)}\" could not be found. It may have been moved.") }
+    let out = Tree {}
+    if top.kind is .File { out.files.push(Found { path: path.clone(), inside: "", size: top.len, hidden: false }); return out }
+    if !(top.kind is .Dir) { fail tinkerdrawer.kit.wrong(field, "Choose ordinary files and folders.") }
+    let left: Vec<(str, bool)> = [("", false)]
+    while !left.is_empty() {
+        let .Ok(next) = try left.pop() else { break }
+        let (inside, hidden) = next
+        let folder = path.clone()
+        for part in std.text.split(inside, "/") { if !part.is_empty() { folder = tinkerdrawer.paths.join(folder, part) } }
+        let .Ok(entries) = try std.sys.Fs.list(folder) else { out.unread += 1; continue }
+        if entries.is_empty() { out.empty.push(inside.clone()) }
+        for e in entries {
+            let below = if inside.is_empty() { e.name.clone() } else { "$inside/${e.name}" }
+            let veiled = hidden || e.hidden || e.name.starts_with(".")
+            match e.kind {
+                .Dir => left.push((below, veiled))
+                .File => {
+                    let whole = tinkerdrawer.paths.join(folder, e.name)
+                    match try std.sys.Fs.stat(whole) { .Ok(s) => out.files.push(Found { path: whole, inside: below, size: s.len, hidden: veiled }), .Err(_) => out.unread += 1 }
+                }
+                .Symlink => out.links += 1
+                .Other => out.unread += 1
+            }
+        }
+    }
+    out.files.sort_by { a, b => a.inside.cmp(b.inside) }
+    out.empty.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+priv fn folder_tree(path: str, field: str) -> Tree needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    if !tinkerdrawer.paths.is_folder(path) { fail tinkerdrawer.kit.wrong(field, "That folder could not be found. Choose another one.") }
+    under(path, field)?
+}
+
+priv fn left_out(t: Tree) -> str {
+    let notes: Vec<str> = []
+    if t.links > 0 { notes.push("${t.links} ${if t.links == 1 { "link was" } else { "links were" }} not followed.") }
+    if t.unread > 0 { notes.push("${t.unread} ${if t.unread == 1 { "thing" } else { "things" }} could not be read.") }
+    std.text.join(notes, " ")
+}
+
+priv const SHOWN: u64 = 5000
+priv const TOP: u64 = 100
+
+priv fn shown(lines: [str], most: u64) -> str {
+    let text = std.text.join(lines[0..std.num.min<u64>(lines.len(), most)].to_vec(), "\n")
+    if lines.len() > most { "$text\n… and ${lines.len() - most} more" } else { text }
+}
+
+priv fn counted(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "${tinkerdrawer.kit.pretty(n.to_f64())} ${one}s" } }
+
+/// Adds up sizes under each name, biggest first.
+priv fn ranked(pairs: [(str, u64)]) -> Vec<(str, u64, u64)> {
+    let place: Map<str, u64> = Map.new()
+    let out: Vec<(str, u64, u64)> = []
+    for p in pairs {
+        match try place.get(p.0) {
+            .Ok(i) => { out[i].1 += p.1; out[i].2 += 1 }
+            .Err(_) => { let _ = place.insert(p.0.clone(), out.len()); out.push((p.0.clone(), p.1, 1)) }
+        }
+    }
+    out.sort_by { a, b => b.1.cmp(a.1) }
+    out
+}
+
+pub fn measure(path: str, show: str) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let t = folder_tree(path, "folder")?
+    let total: u64 = 0
+    for f in t.files { total += f.size }
+    let out = tinkerdrawer.kit.Out { note: left_out(t) }
+    match show {
+        "Biggest files" => {
+            let files = [(f.inside.clone(), f.size) for f in t.files]
+            files.sort_by { a, b => b.1.cmp(a.1) }
+            out.answer = counted(files.len(), "file")
+            out.text = shown([("${tinkerdrawer.paths.size_words(f.1)}  ${f.0}") for f in files[0..std.num.min<u64>(files.len(), TOP)]], TOP)
+        }
+        "Kinds of file" => {
+            let kinds = ranked([(kind_of(f.inside), f.size) for f in t.files])
+            out.answer = counted(t.files.len(), "file")
+            for k in kinds[0..std.num.min<u64>(kinds.len(), TOP)] { out.row(k.0, "${counted(k.2, "file")}, ${tinkerdrawer.paths.size_words(k.1)}") }
+        }
+        "List of files" => {
+            out.answer = counted(t.files.len(), "file")
+            out.text = shown([f.inside.clone() for f in t.files], SHOWN)
+        }
+        "Empty folders" => {
+            let empty = [e.clone() for e in t.empty if !e.is_empty()]
+            out.answer = if empty.is_empty() { "No empty folders" } else { counted(empty.len(), "empty folder") }
+            out.text = shown(empty, SHOWN)
+        }
+        _ => {
+            let items = ranked([(std.text.split(f.inside, "/")[0].clone(), f.size) for f in t.files])
+            out.answer = tinkerdrawer.paths.size_words(total)
+            for i in items[0..std.num.min<u64>(items.len(), TOP)] { out.row(i.0, tinkerdrawer.paths.size_words(i.1)) }
+        }
+    }
+    out
+}
+
+priv fn kind_of(name: str) -> str {
+    let (_, ending) = tinkerdrawer.paths.stem_and_ending(tinkerdrawer.paths.leaf_in(.Posix, name))
+    if ending.is_empty() || ending.len() > 12 { "no ending" } else { ".${std.text.lower(ending)}" }
+}
+
+pub fn compare(first: str, second: str) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let a = folder_tree(first, "first")?
+    let b = folder_tree(second, "second")?
+    let there: Map<str, u64> = Map.new()
+    for i in 0..b.files.len() { let _ = there.insert(b.files[i].inside.clone(), i) }
+    let (only_first, only_second, changed): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let same: u64 = 0
+    for f in a.files {
+        match there.remove(f.inside) {
+            .None => only_first.push(f.inside.clone())
+            .Some(i) => {
+                let other = b.files[i].clone()
+                if f.size != other.size || tinkerdrawer.files.first_difference(f.path, other.path)? is .Some(_) { changed.push(f.inside.clone()) } else { same += 1 }
+            }
+        }
+    }
+    for f in b.files { if there.contains(f.inside) { only_second.push(f.inside.clone()) } }
+    let parts: Vec<str> = []
+    for group in [("Changed:", changed.clone()), ("Only in the first folder:", only_first.clone()), ("Only in the second folder:", only_second.clone())] {
+        if !group.1.is_empty() { parts.push("${group.0}\n${shown(group.1, SHOWN)}") }
+    }
+    let out = tinkerdrawer.kit.Out { answer: if parts.is_empty() { "The folders hold the same files" } else { "The folders are different" }, text: std.text.join(parts, "\n\n") }
+    out.row("The same", "$same")
+    out.row("Changed", "${changed.len()}")
+    out.row("Only in the first", "${only_first.len()}")
+    out.row("Only in the second", "${only_second.len()}")
+    out.note = left_out(Tree { links: a.links + b.links, unread: a.unread + b.unread })
+    out
+}
+
+pub fn duplicates(path: str) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let t = folder_tree(path, "folder")?
+    let files = [f.clone() for f in t.files if !f.hidden && f.size > 0]
+    files.sort_by { a, b => b.size.cmp(a.size) }
+    let groups: Vec<str> = []
+    let (extra, wasted): (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < files.len() {
+        let end = i + 1
+        while end < files.len() && files[end].size == files[i].size { end += 1 }
+        if end - i > 1 {
+            let place: Map<str, u64> = Map.new()
+            let same: Vec<Vec<str>> = []
+            for k in i..end {
+                let digest = try tinkerdrawer.files.hash(files[k].path, "SHA-256")
+                let .Ok(d) = digest else { t.unread += 1; continue }
+                match try place.get(d) {
+                    .Ok(at) => same[at].push(files[k].inside.clone())
+                    .Err(_) => { let _ = place.insert(d, same.len()); same.push([files[k].inside.clone()]) }
+                }
+            }
+            for s in same {
+                if s.len() < 2 { continue }
+                extra += s.len() - 1
+                wasted += files[i].size * (s.len() - 1)
+                if groups.len() < 500 { groups.push("${tinkerdrawer.paths.size_words(files[i].size)} each:\n  ${std.text.join(s, "\n  ")}") }
+            }
+        }
+        i = end
+    }
+    let out = tinkerdrawer.kit.Out { answer: if extra == 0 { "No duplicates" } else { counted(extra, "extra copy").replace("copys", "copies") }, text: std.text.join(groups, "\n\n") }
+    if wasted > 0 { out.row("Space they take", tinkerdrawer.paths.size_words(wasted)) }
+    out.note = std.text.join([n.clone() for n in ["Nothing was deleted or moved.", left_out(t)] if !n.is_empty()], " ")
+    out
+}
+
+/// Copies each file into a new folder under its new name.
+pub fn copies(paths: [str], names: [str]) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let parent = tinkerdrawer.paths.folder(paths[0])
+    let half = tinkerdrawer.paths.temp(parent)?
+    if (try std.sys.Fs.create_dir_mode(half, 493)).is_err() { fail tinkerdrawer.kit.problem(tinkerdrawer.paths.CANNOT_SAVE) }
+    for i in 0..paths.len() {
+        // The folder is new and the names differ, so there is nothing here to replace.
+        if (try std.sys.Fs.copy_file(paths[i], tinkerdrawer.paths.join(half, names[i]))).is_err() {
+            tinkerdrawer.paths.discard(half)
+            fail tinkerdrawer.kit.wrong("files", "\"${tinkerdrawer.paths.leaf(paths[i])}\" could not be copied. Check that it is a file and that the disk is not full.")
+        }
+    }
+    tinkerdrawer.kit.Out { files: [tinkerdrawer.paths.place_folder(half, parent, "Renamed copies")?] }
+}
+
+/// The day each file was last changed.
+pub fn dates(paths: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { tinkerdrawer.kit.Problem } {
+    let out: Vec<str> = []
+    for path in paths {
+        let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+        let .Ok(s) = found else { fail tinkerdrawer.kit.wrong("files", "\"${tinkerdrawer.paths.leaf(path)}\" could not be found. It may have been moved.") }
+        if !(s.kind is .File) { fail tinkerdrawer.kit.wrong("files", "Choose files, not folders.") }
+        out.push(tinkerdrawer.clock.day_words(s.modified))
+    }
+    out
+}

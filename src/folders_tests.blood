@@ -1,0 +1,47 @@
+namespace tinkerdrawer.folders
+
+priv fn put(folder: str, name: str, words: str) -> str needs { tinkerdrawer.Machine } {
+    let path = tinkerdrawer.paths.join(folder, name)
+    assert (try std.sys.Fs.make_dir_all(tinkerdrawer.paths.folder(path))).is_ok()
+    assert tinkerdrawer.paths.write_new(path, std.bytes.of_str(words).view_of(), tinkerdrawer.paths.SHARED)
+    path
+}
+
+test "folders are measured, compared and searched for copies" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let one = tinkerdrawer.paths.join(dir.path(), "one")
+        let two = tinkerdrawer.paths.join(dir.path(), "two")
+        let deep = tinkerdrawer.paths.join(one, "deep")
+        let _ = put(one, "a.txt", "same")
+        let _ = put(deep, "copy.TXT", "same")
+        let _ = put(one, "b.md", "diff")
+        let _ = put(one, ".hidden", "same")
+        let _ = put(two, "a.txt", "sane")
+        let _ = put(two, "b.md", "diff")
+        let _ = put(two, "new", "")
+        let .Ok(t) = try under(one) else { assert false; return }
+        assert [f.inside.clone() for f in t.files] == [".hidden", "a.txt", "b.md", "deep/copy.TXT"]
+        let .Ok(kinds) = try measure(one, "Kinds of file") else { assert false; return }
+        assert kinds.answer == "4 files" && kinds.rows[0].label == ".txt" && kinds.rows[0].value == "2 files, 8 bytes"
+        let .Ok(c) = try compare(one, two) else { assert false; return }
+        assert [r.value.clone() for r in c.rows] == ["1", "1", "2", "1"]
+        // Hidden files are not called copies: deleting them breaks programs.
+        let .Ok(d) = try duplicates(one) else { assert false; return }
+        assert d.answer == "1 extra copy" && !d.text.contains(".hidden")
+        assert (try measure(tinkerdrawer.paths.join(one, "a.txt"), "")).is_err()
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "renamed copies leave the originals alone" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let a = put(dir.path(), "a.txt", "1")
+        let .Ok(o) = try copies([a.clone()], ["z.txt"]) else { assert false; return }
+        assert ((try std.sys.Fs.read_text(tinkerdrawer.paths.join(o.files[0], "z.txt"))).ok() ?? "") == "1" && tinkerdrawer.paths.exists(a)
+        assert (try copies([tinkerdrawer.paths.join(dir.path(), "gone")], ["z"])).is_err()
+        assert ((try std.sys.Fs.list(dir.path())).ok() ?? []).len() == 2
+        assert (try dir.close()).is_ok()
+    }
+}

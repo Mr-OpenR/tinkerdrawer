@@ -1,0 +1,206 @@
+/// Making and opening ZIP files. Everything that comes out of a ZIP is checked before it is written.
+namespace tinkerdrawer.archive
+
+/// shortcut: a ZIP is held in memory, until Blood's zip package can stream. Bigger ones are refused.
+pub const LIMIT: u64 = 1_000_000_000
+priv const ENTRIES: u64 = 100_000
+priv const LISTED: u64 = 5000
+/// A small file that opens into far more than this many times its size is a trap.
+priv const TRAP: u64 = 200
+priv const TRAP_FROM: u64 = 200_000_000
+
+priv fn options() -> zip.Options { zip.Options { max_entries: ENTRIES, max_archive_bytes: LIMIT, max_entry_bytes: LIMIT, max_inflated_bytes: 2 * LIMIT, max_inflate_bytes: LIMIT } }
+
+priv fn why(e: zip.Error) -> str {
+    match e {
+        .Unsupported { feature } => match feature {
+            .Encrypted => "That ZIP is locked with a password. This tool cannot open locked ZIPs."
+            .SplitArchive => "That is one part of a ZIP that was split. Join the parts first."
+            _ => "That ZIP was packed in a way this tool cannot open."
+        }
+        .CrcMismatch | .SizeMismatch => "That ZIP is damaged, so nothing was unpacked."
+        .DuplicateEntry => "That ZIP holds two files with one name, so it was not opened."
+        .InvalidName { .. } => "That ZIP holds a name that cannot be read. It may be a very old one."
+        .TooManyEntries { .. } | .ArchiveTooLarge { .. } | .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => "That ZIP is too big for this tool. It opens ZIPs up to 1 GB."
+        _ => "That ZIP file is damaged, or it is not a ZIP file."
+    }
+}
+
+priv fn open(path: str) -> zip.Archive needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let bytes = tinkerdrawer.paths.read(path, LIMIT)?
+    match try zip.Archive.from_bytes_with(bytes.view_of(), options()) { .Ok(a) => a, .Err(e) => fail tinkerdrawer.kit.wrong("file", why(e)) }
+}
+
+pub fn names(path: str) -> Vec<str> needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let a = open(path)?
+    [e.path.clone() for e in a.entries()]
+}
+
+/// Why a name in a ZIP may not be used as a path here. Windows' rules hold everywhere, so that a ZIP
+/// opens the same on every system.
+pub fn unsafe_name(name: str) -> bool {
+    if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") { return true }
+    let bare = if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() }
+    let parts = std.text.split(bare, "/")
+    for p in parts { if tinkerdrawer.paths.clean_name(p) != p.clone() || p.len() > 200 { return true } }
+    false
+}
+
+/// Files that systems add for themselves.
+priv fn is_clutter(name: str) -> bool { name.starts_with("__MACOSX/") || name == ".DS_Store" || name.ends_with("/.DS_Store") }
+
+/// Links are stored as a file that holds a path. The kind is in the top bits that Unix programs write.
+priv fn is_link(e: zip.Entry) -> bool { (e.external_attrs >> 28) == 10 }
+
+/// `*` for any letters and `?` for one, without looking at capitals.
+pub fn matches(pattern: str, name: str) -> bool {
+    let p = std.text.lower(pattern)
+    let n = std.text.lower(name)
+    let (i, j): (u64, u64) = (0, 0)
+    let star: Option<(u64, u64)> = .None
+    while j < n.len() {
+        if i < p.len() && p.byte(i) == '*' { star = .Some((i, j)); i += 1 }
+        else if i < p.len() && (p.byte(i) == '?' || p.byte(i) == n.byte(j)) {
+            i += 1
+            j += 1
+            // One "?" is one letter, however many bytes it takes.
+            if p.byte(i - 1) == '?' { while j < n.len() && !n.is_char_boundary(j) { j += 1 } }
+        }
+        else if star is .Some(s) { i = s.0 + 1; j = s.1 + 1; star = .Some((s.0, s.1 + 1)) }
+        else { return false }
+    }
+    while i < p.len() && p.byte(i) == '*' { i += 1 }
+    i == p.len()
+}
+
+priv fn wanted(name: str, only: [str]) -> bool {
+    if only.is_empty() { return true }
+    let leaf = tinkerdrawer.paths.leaf_in(.Posix, name)
+    for o in only { if matches(o, leaf) || matches(o, name) { return true } }
+    false
+}
+
+pub fn list(path: str) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let about: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let a = open(path)?
+    let lines: Vec<str> = []
+    let (count, total): (u64, u64) = (0, 0)
+    let (odd, links) = (false, false)
+    for e in a.entries() {
+        if unsafe_name(e.path) { odd = true }
+        if is_link(e) { links = true }
+        if e.path.ends_with("/") { continue }
+        count += 1
+        total += e.uncompressed_size
+        if lines.len() < LISTED { lines.push("${e.path}  (${tinkerdrawer.paths.size_words(e.uncompressed_size)})") }
+    }
+    let out = tinkerdrawer.kit.Out { answer: if count == 1 { "1 file" } else { "$count files" }, text: std.text.join(lines, "\n") }
+    out.row("Size when opened", tinkerdrawer.paths.size_words(total))
+    if about is .Some(s) { out.row("Size of the ZIP", tinkerdrawer.paths.size_words(s.len)) }
+    let notes: Vec<str> = []
+    if count > LISTED { notes.push("Only the first $LISTED are shown.") }
+    if odd { notes.push("Some names in it are not safe to unpack.") }
+    if links { notes.push("It holds links to other files, which are not unpacked.") }
+    out.note = std.text.join(notes, " ")
+    out
+}
+
+/// Unpacks into a new folder next to the ZIP, all or nothing.
+pub fn unzip(path: str, only: str) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let picks = [p.trim().clone() for p in std.text.split(only, ",") if !p.trim().is_empty()]
+    let a = open(path)?
+    let seen: Set<str> = Set.new()
+    let folders: Set<str> = Set.new()
+    let total: u64 = 0
+    let packed: u64 = 0
+    for e in a.entries() {
+        if is_clutter(e.path) { continue }
+        if unsafe_name(e.path) { fail tinkerdrawer.kit.wrong("file", "A name in that ZIP is not safe to unpack, so nothing was: ${e.path}") }
+        // "A.txt" and "a.txt" are one file on Windows and on most Macs.
+        let low = std.text.lower(if e.path.ends_with("/") { e.path[0..e.path.len() - 1] } else { e.path })
+        if e.path.ends_with("/") { let _ = folders.insert(low.clone()) }
+        else if !seen.insert(low.clone()) { fail tinkerdrawer.kit.wrong("file", "Two files in that ZIP differ only in capitals, so nothing was unpacked: ${e.path}") }
+        total += e.uncompressed_size
+        packed += e.raw_compressed.len()
+    }
+    if total > TRAP_FROM && total / TRAP > packed { fail tinkerdrawer.kit.wrong("file", "That ZIP is tiny but would fill ${tinkerdrawer.paths.size_words(total)}. It looks like a trap, so it was not opened.") }
+    let parent = tinkerdrawer.paths.folder(path)
+    let (stem, _) = tinkerdrawer.paths.stem_and_ending(tinkerdrawer.paths.leaf(path))
+    let half = tinkerdrawer.paths.temp(parent)?
+    if (try std.sys.Fs.create_dir_mode(half, 493)).is_err() { fail tinkerdrawer.kit.problem(tinkerdrawer.paths.CANNOT_SAVE) }
+    match try unpack(a, picks, half) {
+        .Err(e) => { tinkerdrawer.paths.discard(half); fail e }
+        .Ok(done) => {
+            let (count, links) = done
+            if count == 0 { tinkerdrawer.paths.discard(half); fail tinkerdrawer.kit.wrong(if picks.is_empty() { "file" } else { "only" }, if picks.is_empty() { "That ZIP has no files in it." } else { "Nothing in that ZIP has such a name." }) }
+            let made = tinkerdrawer.paths.place_folder(half, parent, stem)?
+            let out = tinkerdrawer.kit.Out { answer: "$count ${if count == 1 { "file" } else { "files" }} unpacked", files: [made] }
+            if links > 0 { out.note = "Links to other files were left out." }
+            out
+        }
+    }
+}
+
+/// How many files were written, and how many links were left out.
+priv fn unpack(a: zip.Archive, picks: [str], into: str) -> (u64, u64) needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let (count, links): (u64, u64) = (0, 0)
+    let entries = a.entries()
+    for i in 0..entries.len() {
+        let e = entries[i].path.clone()
+        if is_clutter(e) { continue }
+        if is_link(entries[i]) { links += 1; continue }
+        let here = into.clone()
+        for part in std.text.split(e, "/") { if !part.is_empty() { here = tinkerdrawer.paths.join(here, part) } }
+        if e.ends_with("/") {
+            if picks.is_empty() && (try std.sys.Fs.make_dir_all(here)).is_err() { fail tinkerdrawer.kit.problem(tinkerdrawer.paths.CANNOT_SAVE) }
+            continue
+        }
+        if !wanted(e, picks) { continue }
+        let bytes = match try a.bytes_at(i, options()) { .Ok(b) => b, .Err(x) => fail tinkerdrawer.kit.wrong("file", why(x)) }
+        // Programs keep their right to run; nothing else is taken from the ZIP.
+        let mode: u32 = if ((entries[i].external_attrs >> 16) & 73) != 0 { 493 } else { tinkerdrawer.paths.SHARED }
+        if (try std.sys.Fs.make_dir_all(tinkerdrawer.paths.folder(here))).is_err() || !tinkerdrawer.paths.write_new(here, bytes.view_of(), mode) { fail tinkerdrawer.kit.problem(tinkerdrawer.paths.CANNOT_SAVE) }
+        count += 1
+    }
+    (count, links)
+}
+
+/// Endings of files that are packed already. Squeezing them again only takes time.
+priv const PACKED: str = " zip gz 7z rar xz bz2 jpg jpeg png gif webp heic avif mp3 m4a aac ogg flac mp4 mov m4v mkv webm docx xlsx pptx epub "
+
+pub fn make(paths: [str], name: str) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
+    let a = zip.Archive.new()
+    let taken: Set<str> = Set.new()
+    let (count, before): (u64, u64) = (0, 0)
+    let skipped: u64 = 0
+    for path in paths {
+        let top = tinkerdrawer.paths.leaf(path)
+        let (stem, ending) = tinkerdrawer.paths.stem_and_ending(top)
+        let n: u64 = 2
+        while !taken.insert(std.text.lower(top)) { top = if ending.is_empty() { "$stem $n" } else { "$stem $n.$ending" }; n += 1 }
+        let found = tinkerdrawer.folders.under(path)?
+        skipped += found.links + found.unread
+        for f in found.files {
+            before += f.size
+            if before > LIMIT { fail tinkerdrawer.kit.wrong("files", "That is too much for one ZIP here. The most is 1 GB.") }
+            if tinkerdrawer.paths.leaf(f.path) == ".DS_Store" { continue }
+            let bytes = tinkerdrawer.paths.read(f.path, LIMIT, "files")?
+            let inside = if f.inside.is_empty() { top.clone() } else { "$top/${f.inside}" }
+            let (_, kind) = tinkerdrawer.paths.stem_and_ending(inside)
+            let method: zip.Method = if PACKED.contains(" ${std.text.lower(kind)} ") { .Stored } else { .Deflated }
+            if (try a.put(inside, bytes.view_of(), method)).is_err() { fail tinkerdrawer.kit.wrong("files", "\"$inside\" could not be packed.") }
+            count += 1
+        }
+        for d in found.empty { let _ = try a.put("$top${if d.is_empty() { "" } else { "/$d" }}/", [], .Stored) }
+    }
+    if count == 0 && a.entries().is_empty() { fail tinkerdrawer.kit.wrong("files", "There is nothing in there to pack.") }
+    let bytes = a.to_bytes()
+    let folder = tinkerdrawer.paths.folder(paths[0])
+    let made = tinkerdrawer.paths.save(folder, name, "zip", bytes.view_of())?
+    let out = tinkerdrawer.kit.Out { files: [made] }
+    out.row("Files", "$count")
+    out.row("Before", tinkerdrawer.paths.size_words(before))
+    out.row("ZIP", tinkerdrawer.paths.size_words(bytes.len()))
+    if skipped > 0 { out.note = "$skipped ${if skipped == 1 { "thing was" } else { "things were" }} left out: links, and what could not be read." }
+    out
+}

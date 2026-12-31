@@ -1,0 +1,173 @@
+/// Paths on Windows, Linux and macOS, and the only code that puts new files in a folder.
+/// A file that is already there is never replaced.
+namespace tinkerdrawer.paths
+
+/// Tells the window's copy of the app what to clean up when a tool is stopped halfway.
+pub const CHILD: str = "TINKERDRAWER_CHILD"
+priv const TEMP_START: str = ".tinkerdrawer-"
+priv const TEMP_END: str = ".tmp"
+/// Leaves room in the 255 bytes that file systems allow for " 123" and an ending.
+priv const NAME_LIMIT: u64 = 200
+pub const CANNOT_SAVE: str = "The result could not be saved there. Check that the folder can be written to and the disk is not full."
+
+/// Rights for files anyone may read, and for files and folders only their owner may open.
+pub const SHARED: u32 = 420
+pub const PRIVATE: u32 = 384
+pub const PRIVATE_FOLDER: u32 = 448
+
+/// The last part of a path. The path itself when it has no parts.
+pub fn leaf_in(flavor: std.path.PathFlavor, path: str) -> str { (try std.path.file_name_in(flavor, path)).ok() ?? path.clone() }
+pub fn leaf(path: str) -> str { leaf_in(std.path.host_flavor(), path) }
+
+/// The folder a path is in; "." for a bare name.
+pub fn folder_in(flavor: std.path.PathFlavor, path: str) -> str {
+    let up: Option<str> = try std.path.parent_in(flavor, path)
+    match up { .Some(p) => if p.is_empty() { "." } else { p }, .None => "." }
+}
+pub fn folder(path: str) -> str { folder_in(std.path.host_flavor(), path) }
+
+pub fn join(folder: str, name: str) -> str { std.path.join(folder, name) }
+pub fn is_whole(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }
+
+/// "photo.old.jpg" is "photo.old" and "jpg". A name such as ".env" has no ending.
+pub fn stem_and_ending(name: str) -> (str, str) {
+    let dots = std.text.split(name, ".")
+    if dots.len() < 2 || (dots.len() == 2 && dots[0].is_empty()) { return (name.clone(), "") }
+    let ending = dots[dots.len() - 1].clone()
+    (name[0..name.len() - ending.len() - 1].clone(), ending)
+}
+
+/// Names Windows keeps for devices, whatever ending they have.
+priv fn reserved(name: str) -> bool {
+    let first = std.text.lower(std.text.split(name, ".")[0].trim())
+    if first == "con" || first == "prn" || first == "aux" || first == "nul" { return true }
+    first.len() == 4 && (first.starts_with("com") || first.starts_with("lpt")) && first.byte(3) >= '1' && first.byte(3) <= '9'
+}
+
+/// A name that every system can store, so that a file can be moved between them.
+pub fn clean_name(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        if !name.is_char_boundary(i) { continue }
+        let end = i + 1
+        while !name.is_char_boundary(end) { end += 1 }
+        let b = name.byte(i)
+        if b < 32 || b == 127 { continue }
+        if b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { out.push("-") } else { out.push(name[i..end]) }
+    }
+    out = out.trim().clone()
+    while out.len() > NAME_LIMIT { out = out[0..out.floor_char_boundary(out.len() - 1)].clone() }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { "Untitled" } else if reserved(out) { "_$out" } else { out }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? false }
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if found is .Ok(s) { s.kind is .Dir } else { false }
+}
+
+/// Where new files go when nobody said: Downloads, or the home folder without one.
+pub fn downloads() -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? "."
+    let folder = join(home, "Downloads")
+    if is_folder(folder) { folder } else { home }
+}
+
+/// The folder asked for, or Downloads. Never made if it is not there.
+pub fn folder_or_downloads(typed: str) -> str needs { std.sys.Fs, std.sys.Env } fails { tinkerdrawer.kit.Problem } {
+    let folder = if typed.is_empty() { downloads() } else { typed.clone() }
+    if !is_folder(folder) { fail tinkerdrawer.kit.wrong("folder", "That folder could not be found. Choose another one.") }
+    folder
+}
+
+/// A name nobody can guess, for a file or folder that is still being made.
+pub fn temp(folder: str) -> str needs { std.sys.Random, std.sys.Env, std.sys.Stdio } fails { tinkerdrawer.kit.Problem } {
+    let .Ok(bytes) = try std.sys.Random.bytes(12) else { fail tinkerdrawer.kit.problem("Your computer could not make a random name. Please try again.") }
+    let path = join(folder, "$TEMP_START${std.enc.hex_str(bytes.view_of())}$TEMP_END")
+    if std.sys.Env.var(CHILD).is_some() { std.sys.Stdio.eprintln(path) }
+    path
+}
+
+/// Whether a path is one that `temp` made. Nothing else is ever cleaned up.
+pub fn is_temp(path: str) -> bool {
+    let name = leaf(path)
+    is_whole(path) && name.starts_with(TEMP_START) && name.ends_with(TEMP_END) && name.len() == TEMP_START.len() + 24 + TEMP_END.len()
+}
+
+pub fn discard(path: str) needs { std.sys.Fs } { if is_temp(path) { let _ = try std.sys.Fs.remove_tree(path) } }
+
+/// Writes a file that must not be there yet.
+pub fn write_new(path: str, bytes: [u8], mode: u32) -> bool needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)
+    let .Ok(fd) = opened else { return false }
+    let wrote = (try std.sys.Fs.write_all(fd, bytes)).is_ok()
+    let closed = (try std.sys.Fs.close(move fd)).is_ok()
+    // This file is ours: it did not exist a moment ago.
+    if !wrote || !closed { let _ = try std.sys.Fs.remove(path) }
+    wrote && closed
+}
+
+/// Writes "name.ext", or "name 2.ext" and so on when that is taken. Returns the new file's path.
+pub fn save(folder: str, name: str, ending: str, bytes: [u8], mode: u32 = SHARED) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Stdio } fails { tinkerdrawer.kit.Problem } {
+    let clean = clean_name(name)
+    let dot = if ending.is_empty() { "" } else { ".$ending" }
+    let half = temp(folder)?
+    if !write_new(half, bytes, mode) { fail tinkerdrawer.kit.problem(CANNOT_SAVE) }
+    for n in 1..10000 {
+        let path = join(folder, if n == 1 { "$clean$dot" } else { "$clean $n$dot" })
+        if exists(path) { continue }
+        // A hard link never replaces anything. Some drives have none, so the file is then written directly.
+        let placed = (try std.sys.Fs.link_os(std.path.OsPath.from_str(half), std.path.OsPath.from_str(path))).is_ok() || (!exists(path) && write_new(path, bytes, mode))
+        if placed { discard(half); return path }
+        if !exists(path) { break }
+    }
+    discard(half)
+    fail tinkerdrawer.kit.problem(CANNOT_SAVE)
+}
+
+/// Makes "name", or "name 2" and so on, and returns its path.
+pub fn new_folder(parent: str, name: str, mode: u32 = 493) -> str needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let clean = clean_name(name)
+    for n in 1..10000 {
+        let path = join(parent, if n == 1 { clean.clone() } else { "$clean $n" })
+        if (try std.sys.Fs.create_dir_mode(path, mode)).is_ok() { return path }
+        if !exists(path) { break }
+    }
+    fail tinkerdrawer.kit.problem(CANNOT_SAVE)
+}
+
+/// Gives a finished folder that `temp` named its real name.
+pub fn place_folder(half: str, parent: str, name: str) -> str needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let clean = clean_name(name)
+    for n in 1..10000 {
+        let path = join(parent, if n == 1 { clean.clone() } else { "$clean $n" })
+        if exists(path) { continue }
+        if (try std.sys.Fs.rename(half, path)).is_ok() { return path }
+        if !exists(path) { break }
+    }
+    discard(half)
+    fail tinkerdrawer.kit.problem(CANNOT_SAVE)
+}
+
+/// An ordinary file's bytes, or a problem in plain words. `limit` is in bytes.
+pub fn read(path: str, limit: u64, field: str = "file") -> Vec<u8> needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let cannot = "That file could not be opened. It may have been moved, or be locked."
+    let .Ok(info) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { fail tinkerdrawer.kit.wrong(field, cannot) }
+    if !(info.kind is .File) { fail tinkerdrawer.kit.wrong(field, "Choose a file, not a folder.") }
+    if info.len > limit { fail tinkerdrawer.kit.wrong(field, "That file is too big. This tool takes files up to ${limit / 1_000_000} MB.") }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { fail tinkerdrawer.kit.wrong(field, cannot) }
+    bytes
+}
+
+/// "1.5 MB", counted in thousands as shops and macOS do.
+pub fn size_words(n: u64) -> str {
+    if n < 1000 { return if n == 1 { "1 byte" } else { "$n bytes" } }
+    let size = n.to_f64() / 1000.0
+    for unit in ["KB", "MB", "GB"] {
+        if size < 999.95 { return "${tinkerdrawer.kit.pretty(size, 1)} $unit" }
+        size /= 1000.0
+    }
+    "${tinkerdrawer.kit.pretty(size, 1)} TB"
+}

@@ -1,0 +1,10 @@
+/// Tinkerdrawer: a drawer full of small tools, as a window, as commands and for AI agents.
+namespace tinkerdrawer
+
+/// Everything of the computer that the tools may touch. The network is not in it, and package.blood
+/// does not ask for it, so the compiler refuses any code that would go online.
+pub layer Machine = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live }
+
+pub fn main() -> u8 {
+    provide { Machine } { tinkerdrawer.cli.main(std.os.args()) }
+}

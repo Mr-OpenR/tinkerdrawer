@@ -1,0 +1,52 @@
+namespace tinkerdrawer.clock
+
+priv fn at(unix: i64, place: str) -> str needs { std.sys.Clock } {
+    match try moment(.Unix(unix), "UTC", [place.clone()]) {
+        .Ok(m) => { let p = m.rows[0].clone(); "${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi} ${p.offset / 60}${if p.dst { " summer" } else { "" }}" }
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn from_wall(y: i32, mo: u8, d: u8, h: i64, mi: i64, place: str) -> (i64, str) needs { std.sys.Clock } {
+    let .Ok(day) = try std.time.date(y, std.time.Month(mo), std.time.Day(d)) else { return (0, "bad date") }
+    match try moment(.Wall(wall(day, h, mi, 0)), place, []) { .Ok(m) => (m.unix, m.warning.clone()), .Err(e) => (0, e.message.clone()) }
+}
+
+test "cities show the right time in winter and summer" {
+    provide { tinkerdrawer.Machine } {
+        // 2026-01-15 12:00 and 2026-07-15 12:00 UTC.
+        assert at(1768478400, "London") == "2026-1-15 12:0 0" && at(1784116800, "London") == "2026-7-15 13:0 60 summer"
+        assert at(1768478400, "new york") == "2026-1-15 7:0 -300" && at(1784116800, "Eastern") == "2026-7-15 8:0 -240 summer"
+        assert at(1768478400, "Sydney") == "2026-1-15 23:0 660 summer" && at(1768478400, "mumbai") == "2026-1-15 17:30 330"
+        assert at(1768478400, "Riyadh") == "2026-1-15 15:0 180" && at(1768478400, "Asia/Tokyo") == "2026-1-15 21:0 540"
+        assert at(1768478400, "+05:45") == "2026-1-15 17:45 345" && at(1768478400, "UTC-3") == "2026-1-15 9:0 -180"
+    }
+}
+
+test "years after the table keep the same summer time" {
+    provide { tinkerdrawer.Machine } {
+        // 2050-07-15 and 2050-01-15, 12:00 UTC.
+        assert at(2541499200, "Paris") == "2050-7-15 14:0 120 summer" && at(2525860800, "Paris") == "2050-1-15 13:0 60"
+    }
+}
+
+test "early and late dates do not break" {
+    provide { tinkerdrawer.Machine } {
+        assert at(-62135596800, "UTC") == "1-1-1 0:0 0" && at(253402300799, "UTC") == "9999-12-31 23:59 0"
+    }
+}
+
+test "a time that happens twice or never is told" {
+    provide { tinkerdrawer.Machine } {
+        let (twice, why) = from_wall(2026, 11u8, 1u8, 1, 30, "New York")
+        assert twice == 1793511000 && why.contains("twice")
+        let (never, gap) = from_wall(2026, 3u8, 8u8, 2, 30, "New York")
+        assert never == 1772955000 && gap.contains("jump forward")
+        let (plain, none) = from_wall(2026, 7u8, 1u8, 9, 0, "Paris")
+        assert plain == 1782889200 && none.is_empty()
+    }
+}
+
+test "unknown places are named" {
+    provide { tinkerdrawer.Machine } { for bad in ["Atlantis", "+19:00", "+1:99", "+a"] { assert at(0, bad).contains("I do not know the place \"$bad\"") } }
+}

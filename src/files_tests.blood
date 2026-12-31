@@ -1,0 +1,61 @@
+namespace tinkerdrawer.files
+
+priv fn bytes(hex: str) -> Vec<u8> { (try std.enc.hex_decode_vec(hex)).ok() ?? [] }
+
+test "the first bytes say what a file is, whatever its name" {
+    assert sniff(bytes("89504e470d0a1a0a0000").view_of()).0 == "PNG picture" && sniff(bytes("504b0304").view_of()).1 == "zip"
+    assert sniff(bytes("52494646000000005745425056").view_of()).0 == "WebP picture"
+    assert sniff([]).0 == "Empty file" && sniff(std.bytes.of_str(" {\"a\": 1}").view_of()).1 == "json" && sniff(std.bytes.of_str("hé").view_of()).0 == "Plain text"
+    // A letter cut in half by the sample's end is still text.
+    assert sniff(std.bytes.of_str("hé").view_of()[0..2]).0 == "Plain text" && sniff([1u8, 0u8, 2u8]).0 == "Unknown kind of data"
+    assert sniff_zip(["[Content_Types].xml", "xl/workbook.xml"]).0 == "Excel workbook" && sniff_zip(["a.txt"]).1 == "zip"
+}
+
+test "text saved in old encodings is read" {
+    assert utf16(bytes("fffe4100e9003dd800de").view_of()) == "Aé😀" && utf16(bytes("feff004100e9d83dde00").view_of()) == "Aé😀"
+    assert windows_text(bytes("80e99341").view_of()) == "€é“A"
+    // Half of a pair must not make broken text.
+    assert utf16(bytes("fffe3dd84100").view_of()) == "\u{fffd}A"
+}
+
+test "a dump shows places, bytes and letters" {
+    assert dump(std.bytes.of_str("Hi\n").view_of(), 16) == "00000010  48 69 0a                                         Hi."
+    assert permissions(420) == "rw-r--r--" && permissions(493) == "rwxr-xr-x"
+}
+
+test "files are hashed, searched and compared" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let folder = dir.path().clone()
+        let one = (try tinkerdrawer.paths.save(folder, "one", "txt", std.bytes.of_str("abc").view_of())).ok() ?? ""
+        let two = (try tinkerdrawer.paths.save(folder, "two", "txt", std.bytes.of_str("abd").view_of())).ok() ?? ""
+        let long = (try tinkerdrawer.paths.save(folder, "long", "txt", std.bytes.of_str("abcabc").view_of())).ok() ?? ""
+        // FIPS 180 and RFC 1321 values for "abc".
+        assert ((try hash(one, "SHA-256")).ok() ?? "") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert ((try hash(one, "SHA-1")).ok() ?? "") == "a9993e364706816aba3e25717850c26c9cd0d89d"
+        assert ((try hash(one, "MD5")).ok() ?? "") == "900150983cd24fb0d6963f7d28e17f72"
+        assert (try hash(folder, "MD5")).is_err()
+        let .Ok(d) = try first_difference(one, two) else { assert false; return }
+        assert d == .Some(2)
+        let .Ok(same) = try first_difference(one, one) else { assert false; return }
+        assert same.is_none()
+        let .Ok(short) = try first_difference(one, long) else { assert false; return }
+        assert short == .Some(3)
+        let .Ok(h) = try hex(long, 0, 16, std.bytes.of_str("ca").view_of()) else { assert false; return }
+        assert h.rows[h.rows.len() - 1].value == "2"
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "a search finds bytes that lie across two pieces of a big file" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let big = Vec.filled<u8>(PIECE + 10, 0u8)
+        big[PIECE - 1] = 7u8
+        big[PIECE] = 8u8
+        let path = (try tinkerdrawer.paths.save(dir.path(), "big", "bin", big.view_of())).ok() ?? ""
+        let .Ok(h) = try hex(path, 0, 16, [7u8, 8u8]) else { assert false; return }
+        assert h.rows[h.rows.len() - 1].value == "${PIECE - 1}"
+        assert (try dir.close()).is_ok()
+    }
+}

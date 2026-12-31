@@ -1,0 +1,66 @@
+namespace tinkerdrawer.archive
+
+priv fn put(folder: str, name: str, words: str) -> str needs { tinkerdrawer.Machine } {
+    let path = tinkerdrawer.paths.join(folder, name)
+    assert (try std.sys.Fs.make_dir_all(tinkerdrawer.paths.folder(path))).is_ok()
+    assert tinkerdrawer.paths.write_new(path, std.bytes.of_str(words).view_of(), tinkerdrawer.paths.SHARED)
+    path
+}
+
+/// A ZIP with these names, whatever they are, as a trickster would write it.
+priv fn zipped(folder: str, name: str, inside: [str]) -> str needs { tinkerdrawer.Machine } {
+    let a = zip.Archive.new()
+    for n in inside { assert (try a.put(n, std.bytes.of_str("x").view_of(), .Stored)).is_ok() }
+    (try tinkerdrawer.paths.save(folder, name, "zip", a.to_bytes().view_of())).ok() ?? ""
+}
+
+test "names that could escape or that some system cannot store are unsafe" {
+    for bad in ["", "/etc/x", "../x", "a/../../x", "C:/x", "a\\..\\x", "a:stream", "nul", "a/COM1.txt", "a/b.", "a/b ", "a//b", "a\nb"] { assert unsafe_name(bad) }
+    for good in ["a.txt", "a/b/", "Zoë/日本.txt", ".env"] { assert !unsafe_name(good) }
+}
+
+test "stars and question marks pick names" {
+    assert matches("*.TXT", "a.txt") && matches("a?c", "aéc") && matches("*b*d", "abcbd") && matches("*", "")
+    assert !matches("*.txt", "a.txt.exe") && !matches("a?", "a") && !matches("", "a")
+}
+
+test "a folder is packed and comes back the same" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let top = dir.path().clone()
+        let folder = tinkerdrawer.paths.join(top, "Zoë")
+        let _ = put(folder, "a.txt", "hello hello hello")
+        let _ = put(tinkerdrawer.paths.join(folder, "deep"), "b.txt", "")
+        assert (try std.sys.Fs.make_dir_all(tinkerdrawer.paths.join(folder, "empty"))).is_ok()
+        let .Ok(packed) = try make([folder], "Out") else { assert false; return }
+        let .Ok(back) = try unzip(packed.files[0], "") else { assert false; return }
+        assert back.answer == "2 files unpacked" && tinkerdrawer.paths.leaf(back.files[0]) == "Out"
+        let inside = tinkerdrawer.paths.join(back.files[0], "Zoë")
+        assert ((try std.sys.Fs.read_text(tinkerdrawer.paths.join(inside, "a.txt"))).ok() ?? "") == "hello hello hello"
+        assert tinkerdrawer.paths.is_folder(tinkerdrawer.paths.join(inside, "empty"))
+        // A second time goes beside the first, and a pick takes only what it names.
+        let .Ok(some) = try unzip(packed.files[0], "b.*") else { assert false; return }
+        assert some.answer == "1 file unpacked" && tinkerdrawer.paths.leaf(some.files[0]) == "Out 2"
+        assert (try unzip(packed.files[0], "zzz")).is_err()
+        assert ((try std.sys.Fs.list(top)).ok() ?? []).len() == 4
+        assert (try dir.close()).is_ok()
+    }
+}
+
+test "a ZIP with a bad name, clashing names or damage unpacks nothing" {
+    provide { tinkerdrawer.Machine } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let top = dir.path().clone()
+        assert (try unzip(zipped(top, "one", ["ok.txt", "a:b"]), "")).is_err()
+        assert (try unzip(zipped(top, "two", ["A.txt", "a.txt"]), "")).is_err()
+        let good = (try std.sys.Fs.read(zipped(top, "three", ["hello.txt"]))).ok() ?? []
+        // The stored byte sits after the 30-byte header and the 9-byte name.
+        let harmed = good.clone()
+        harmed[39] = 'y'
+        let path = (try tinkerdrawer.paths.save(top, "four", "zip", harmed.view_of())).ok() ?? ""
+        match try unzip(path, "") { .Ok(_) => assert false, .Err(e) => assert e.message.contains("damaged") }
+        assert (try unzip(put(top, "not.zip", "plain words"), "")).is_err()
+        assert ((try std.sys.Fs.list(top)).ok() ?? []).len() == 5
+        assert (try dir.close()).is_ok()
+    }
+}

@@ -1,0 +1,286 @@
+/// What a file is and what is in it. Only ever reads.
+namespace tinkerdrawer.files
+
+priv const PIECE: u64 = 1_048_576
+priv const CANNOT: str = "That file could not be opened. It may have been moved, or be locked."
+
+priv fn stat(path: str, field: str) -> std.sys.Stat needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let .Ok(info) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { fail tinkerdrawer.kit.wrong(field, CANNOT) }
+    if !(info.kind is .File) { fail tinkerdrawer.kit.wrong(field, "Choose a file, not a folder.") }
+    info
+}
+
+/// Hands a file's bytes to `each`, a piece at a time, so that size does not matter.
+pub fn pieces(path: str, each: |[u8]|) -> bool needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return false }
+    let at: u64 = 0
+    let fine = true
+    while true {
+        let buffer = std.bytes.Bytes.new()
+        let .Ok(n) = try std.sys.Fs.read_at(fd, at, PIECE, mut buffer) else { fine = false; break }
+        if n == 0 { break }
+        each(buffer.view_of())
+        at += n
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    fine
+}
+
+/// The checksum in small hex letters.
+pub fn hash(path: str, kind: str, field: str = "file") -> str needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let _ = stat(path, field)?
+    let digest: Vec<u8> = []
+    let fine = false
+    match kind {
+        "SHA-1" => { let h = std.crypto.Sha1.new(); fine = pieces(path) { b => h.update(b) }; for b in h.finish() { digest.push(b) } }
+        "SHA-512" => { let h = std.crypto.Sha512.new(); fine = pieces(path) { b => h.update(b) }; for b in h.finish() { digest.push(b) } }
+        "MD5" => {
+            // shortcut: MD5 needs the whole file in memory, until Blood can take it in pieces.
+            let all = tinkerdrawer.paths.read(path, 2_000_000_000, field)?
+            fine = true
+            for b in std.crypto.md5(all.view_of()) { digest.push(b) }
+        }
+        _ => { let h = std.crypto.Sha256.new(); fine = pieces(path) { b => h.update(b) }; for b in h.finish() { digest.push(b) } }
+    }
+    if !fine { fail tinkerdrawer.kit.wrong(field, "The file could not be read to its end.") }
+    std.enc.hex_str(digest.view_of())
+}
+
+/// A text file, whichever way it was saved, and what to tell the person about it.
+pub fn read_text(path: str) -> (str, str) needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let bytes = tinkerdrawer.paths.read(path, 20_000_000)?
+    if bytes.len() >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)) { return (utf16(bytes.view_of()), "") }
+    for b in bytes { if b == 0 { fail tinkerdrawer.kit.wrong("file", "That is not a text file. Save it as CSV first.") } }
+    let from: u64 = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    let read: Option<str> = try std.text.from_utf8(bytes[from..].to_vec())
+    match read { .Some(s) => (s, ""), .None => (windows_text(bytes.view_of()), "The file was read as Windows text.") }
+}
+
+priv fn push_char(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 { out.push(c.to_u8()) }
+    else if c < 0x800 { out.push((0xc0 | (c >> 6)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { out.push((0xe0 | (c >> 12)).to_u8()); out.push((0x80 | ((c >> 6) & 63)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+    else { out.push((0xf0 | (c >> 18)).to_u8()); out.push((0x80 | ((c >> 12) & 63)).to_u8()); out.push((0x80 | ((c >> 6) & 63)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+}
+
+/// Text that starts with a UTF-16 mark. Broken pairs become the replacement sign.
+pub fn utf16(bytes: [u8]) -> str {
+    let low: u64 = if bytes[0] == 0xff { 0 } else { 1 }
+    let out: Vec<u8> = []
+    let i: u64 = 2
+    while i + 1 < bytes.len() {
+        let unit = bytes[i + 1 - low].to_u32() * 256 + bytes[i + low].to_u32()
+        i += 2
+        if unit >= 0xd800 && unit < 0xdc00 && i + 1 < bytes.len() {
+            let next = bytes[i + 1 - low].to_u32() * 256 + bytes[i + low].to_u32()
+            if next >= 0xdc00 && next < 0xe000 { push_char(mut out, 0x10000 + (unit - 0xd800) * 1024 + (next - 0xdc00)); i += 2; continue }
+        }
+        push_char(mut out, if unit >= 0xd800 && unit < 0xe000 { 0xfffd } else { unit })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What Windows-1252 has at 0x80 to 0x9f. The five gaps stay as they are.
+priv const WINDOWS: [u32; 32] = [
+    0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f
+    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178
+]
+
+pub fn windows_text(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    for b in bytes { push_char(mut out, if b >= 0x80 && b < 0xa0 { WINDOWS[(b - 0x80).to_u64()] } else { b.to_u32() }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Where the bytes are, the bytes as hex, what it is, and the endings such files have.
+priv const MARKS: [(u64, str, str, str); 53] = [
+    (0, "89504e470d0a1a0a", "PNG picture", "png"), (0, "ffd8ff", "JPEG picture", "jpg jpeg"), (0, "474946383761", "GIF picture", "gif"), (0, "474946383961", "GIF picture", "gif")
+    (0, "49492a00", "TIFF picture or camera raw photo", "tif tiff dng cr2 nef arw"), (0, "4d4d002a", "TIFF picture or camera raw photo", "tif tiff dng cr2 nef arw")
+    (0, "38425053", "Photoshop picture", "psd"), (0, "69636e73", "Mac icon", "icns"), (0, "00000100", "Windows icon", "ico")
+    (8, "57454250", "WebP picture", "webp"), (8, "57415645", "WAV sound", "wav"), (8, "41564920", "AVI video", "avi"), (8, "41494646", "AIFF sound", "aif aiff aifc"), (8, "41494643", "AIFF sound", "aif aiff aifc")
+    (4, "6674797068656963", "HEIC picture", "heic heif"), (4, "6674797068656978", "HEIC picture", "heic heif"), (4, "667479706d696631", "HEIC picture", "heic heif"), (4, "6674797061766966", "AVIF picture", "avif")
+    (4, "6674797071742020", "QuickTime video", "mov qt"), (4, "667479704d344120", "M4A sound", "m4a m4b"), (4, "667479704d344220", "M4A sound", "m4a m4b"), (4, "66747970", "MP4 video", "mp4 m4v mov m4a 3gp")
+    (4, "6d6f6f76", "QuickTime video", "mov mp4"), (4, "6d646174", "QuickTime video", "mov mp4")
+    (0, "494433", "MP3 sound", "mp3"), (0, "fffb", "MP3 sound", "mp3"), (0, "fff3", "MP3 sound", "mp3"), (0, "664c6143", "FLAC sound", "flac"), (0, "4f676753", "Ogg sound or video", "ogg oga ogv opus"), (0, "1a45dfa3", "Matroska or WebM video", "mkv webm mka")
+    (0, "255044462d", "PDF document", "pdf ai"), (0, "7b5c727466", "Rich text document", "rtf"), (0, "1f8b", "Gzip compressed file", "gz tgz svgz"), (0, "425a68", "Bzip2 compressed file", "bz2 tbz"), (0, "fd377a585a00", "XZ compressed file", "xz txz")
+    (0, "377abcaf271c", "7-Zip archive", "7z"), (0, "526172211a07", "RAR archive", "rar"), (257, "7573746172", "Tar archive", "tar"), (0, "78617221", "Mac installer package", "pkg xar")
+    (0, "d0cf11e0a1b11ae1", "Old Microsoft Office document", "doc xls ppt msg msi"), (0, "53514c69746520666f726d6174203300", "SQLite database", "sqlite sqlite3 db"), (0, "62706c6973743030", "Mac settings file (binary property list)", "plist webloc")
+    (0, "cffaedfe", "Mac program", "dylib o bundle"), (0, "7f454c46", "Linux program", "so o bin appimage"), (0, "4d5a", "Windows program", "exe dll sys"), (0, "4c0000000114020000000000c0000000", "Windows shortcut", "lnk")
+    (0, "774f4646", "Web font", "woff"), (0, "774f4632", "Web font", "woff2"), (0, "0001000000", "TrueType font", "ttf"), (0, "4f54544f", "OpenType font", "otf"), (0, "74746366", "Font collection", "ttc")
+    (0, "424d", "BMP picture", "bmp"), (0, "0061736d", "WebAssembly program", "wasm")
+]
+
+priv fn has(head: [u8], at: u64, hex: str) -> bool {
+    let n = hex.len() / 2
+    if head.len() < at + n { return false }
+    let digits = "0123456789abcdef"
+    for i in 0..n {
+        let b = head[at + i].to_u64()
+        if hex.byte(i * 2) != digits.byte(b / 16) || hex.byte(i * 2 + 1) != digits.byte(b % 16) { return false }
+    }
+    true
+}
+
+/// What the first bytes of a file say it is, and the endings that go with that.
+pub fn sniff(head: [u8]) -> (str, str) {
+    if head.is_empty() { return ("Empty file", "") }
+    for m in MARKS { if has(head, m.0, m.1) { return (m.2.clone(), m.3.clone()) } }
+    if has(head, 0, "504b0304") || has(head, 0, "504b0506") { return ("ZIP archive", "zip") }
+    if has(head, 0, "cafebabe") { return if head.len() > 7 && head[7] < 40 { ("Mac program for two kinds of chip", "dylib o bundle") } else { ("Java class", "class") } }
+    if has(head, 0, "2321") { return ("Script", "") }
+    if has(head, 0, "fffe") || has(head, 0, "feff") { return ("Text (UTF-16)", "") }
+    for b in head { if b == 0 { return ("Unknown kind of data", "") } }
+    // The last letter may be cut in half by where the sample stops.
+    let text: Option<str> = .None
+    for cut in 0..std.num.min<u64>(4, head.len()) { if text.is_none() { text = try std.text.from_utf8(head[0..head.len() - cut].to_vec()) } }
+    let .Some(words) = text else { return ("Unknown kind of data, perhaps text in an old encoding", "") }
+    let start = std.text.lower(words.replace("\u{feff}", "").trim())
+    if start.starts_with("<!doctype html") || start.starts_with("<html") { return ("Web page (HTML)", "html htm") }
+    if start.starts_with("<svg") || (start.starts_with("<?xml") && start.contains("<svg")) { return ("SVG drawing", "svg") }
+    if start.starts_with("<?xml") { return ("XML text", "xml plist svg") }
+    if start.starts_with("{") || start.starts_with("[") { return ("Text that looks like JSON", "json") }
+    ("Plain text", "")
+}
+
+/// Office files and books are ZIPs inside, so what they hold tells them apart.
+pub fn sniff_zip(names: [str]) -> (str, str) {
+    for n in names {
+        if n == "word/document.xml" { return ("Word document", "docx docm dotx") }
+        if n == "xl/workbook.xml" { return ("Excel workbook", "xlsx xlsm xltx") }
+        if n == "ppt/presentation.xml" { return ("PowerPoint presentation", "pptx pptm potx") }
+        if n == "META-INF/container.xml" { return ("EPUB book", "epub") }
+        if n == "AndroidManifest.xml" { return ("Android app", "apk") }
+        if n == "Index/Document.iwa" { return ("Apple iWork document", "pages numbers key") }
+        if n == "content.xml" { return ("OpenDocument file", "odt ods odp odg") }
+    }
+    for n in names { if n == "META-INF/MANIFEST.MF" { return ("Java program", "jar war") } }
+    ("ZIP archive", "zip")
+}
+
+priv fn head_of(path: str, at: u64, length: u64) -> Vec<u8> needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { fail tinkerdrawer.kit.wrong("file", CANNOT) }
+    let out: Vec<u8> = []
+    while out.len() < length {
+        let buffer = std.bytes.Bytes.new()
+        let read = try std.sys.Fs.read_at(fd, at + out.len(), length - out.len(), mut buffer)
+        let .Ok(n) = read else { break }
+        if n == 0 { break }
+        for b in buffer.view_of() { out.push(b) }
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    out
+}
+
+pub fn info(path: str, type_only: bool) -> tinkerdrawer.kit.Out needs { std.sys.Fs, std.sys.Clock } fails { tinkerdrawer.kit.Problem } {
+    let about = stat(path, "file")?
+    let head = head_of(path, 0, 4096)?
+    let (kind, endings) = sniff(head.view_of())
+    if kind == "ZIP archive" && about.len <= tinkerdrawer.archive.LIMIT {
+        if (try tinkerdrawer.archive.names(path)) is .Ok(names) { let (k, e) = sniff_zip(names); kind = k; endings = e }
+    }
+    let name = tinkerdrawer.paths.leaf(path)
+    let (_, ending) = tinkerdrawer.paths.stem_and_ending(name)
+    let out = tinkerdrawer.kit.answer(kind)
+    if !endings.is_empty() && !std.text.split(endings, " ").contains(std.text.lower(ending)) {
+        let usual = std.text.split(endings, " ")[0].clone()
+        out.note = if ending.is_empty() { "The name has no ending. Files like this usually end in .$usual." } else { "The name ends in .$ending, but files like this usually end in .$usual." }
+    }
+    if type_only { return out }
+    out.row("Name", name)
+    out.row("Size", if about.len < 1000 { tinkerdrawer.paths.size_words(about.len) } else { "${tinkerdrawer.paths.size_words(about.len)} (${tinkerdrawer.kit.pretty(about.len.to_f64())} bytes)" })
+    out.row("Changed", tinkerdrawer.clock.day_words(about.modified))
+    if std.path.host_flavor() is .Posix { out.row("Permissions", permissions(about.mode)) }
+    out.row("First bytes", spaced(head[0..std.num.min<u64>(head.len(), 16)]))
+    out.row("SHA-256", hash(path, "SHA-256")?)
+    out
+}
+
+/// 0o644 as "rw-r--r--".
+pub fn permissions(mode: u16) -> str {
+    let out = ""
+    for i in 0..9 {
+        let bit = 8 - i
+        out.push(if (mode.to_u64() >> bit) & 1 == 1 { ["r", "w", "x"][i % 3] } else { "-" })
+    }
+    out
+}
+
+priv fn spaced(bytes: [u8]) -> str { std.text.join([std.enc.hex_str(bytes[i..i + 1]) for i in 0..bytes.len()], " ") }
+
+/// Rows of sixteen bytes: where they are, the bytes, and the letters they make.
+pub fn dump(bytes: [u8], from: u64) -> str {
+    let lines: Vec<str> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let row = bytes[i..std.num.min<u64>(i + 16, bytes.len())]
+        let place = from + i
+        let offset = ""
+        for k in 0..8 { let at: u64 = (7 - k) * 4; let digit = (place >> at) & 15; offset.push("0123456789abcdef"[digit..digit + 1]) }
+        let hex = spaced(row)
+        while hex.len() < 47 { hex.push(" ") }
+        let letters = ""
+        for b in row { letters.push(if b >= 32 && b < 127 { std.text.from_utf8_lossy([b]) } else { "." }) }
+        lines.push("$offset  $hex  $letters")
+        i += 16
+    }
+    std.text.join(lines, "\n")
+}
+
+priv const HITS: u64 = 20
+
+pub fn hex(path: str, from: u64, length: u64, find: [u8]) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let about = stat(path, "file")?
+    if from > 0 && from >= about.len { fail tinkerdrawer.kit.wrong("from", "The file ends before that. It has ${tinkerdrawer.kit.pretty(about.len.to_f64())} bytes.") }
+    let out = tinkerdrawer.kit.text(dump(head_of(path, from, length)?.view_of(), from))
+    out.row("Size", "${tinkerdrawer.kit.pretty(about.len.to_f64())} bytes")
+    if find.is_empty() { return out }
+    let places: Vec<str> = []
+    let more = false
+    let before: u64 = 0
+    // The end of each piece is kept, for matches that lie across two.
+    let kept: Vec<u8> = []
+    let fine = pieces(path) { b =>
+        let window = kept.clone()
+        for x in b { window.push(x) }
+        let start = before - kept.len()
+        let i: u64 = 0
+        while i + find.len() <= window.len() {
+            let same: u64 = 0
+            while same < find.len() && window[i + same] == find[same] { same += 1 }
+            if same == find.len() { if places.len() < HITS { places.push("${start + i}") } else { more = true; break } }
+            i += 1
+        }
+        before += b.len()
+        kept = window[window.len() - std.num.min<u64>(window.len(), find.len() - 1)..].to_vec()
+    }
+    if !fine { fail tinkerdrawer.kit.wrong("file", "The file could not be read to its end.") }
+    out.row("Found at byte", if places.is_empty() { "nowhere" } else { "${std.text.join(places, ", ")}${if more { " and more" } else { "" }}" })
+    out
+}
+
+pub fn compare(first: str, second: str) -> tinkerdrawer.kit.Out needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let a = stat(first, "first")?
+    let b = stat(second, "second")?
+    let out = tinkerdrawer.kit.Out {}
+    let differs = first_difference(first, second)?
+    out.answer = if differs is .None { "Exactly the same" } else { "Different" }
+    if differs is .Some(at) { out.row("First difference", "at byte ${tinkerdrawer.kit.pretty(at.to_f64())}") }
+    out.row(tinkerdrawer.paths.leaf(first), tinkerdrawer.paths.size_words(a.len))
+    out.row(tinkerdrawer.paths.leaf(second), tinkerdrawer.paths.size_words(b.len))
+    out
+}
+
+/// Where two files stop being the same. The length of the shorter one when it is the start of the other.
+pub fn first_difference(first: str, second: str) -> Option<u64> needs { std.sys.Fs } fails { tinkerdrawer.kit.Problem } {
+    let at: u64 = 0
+    while true {
+        let a = head_of(first, at, PIECE)?
+        let b = head_of(second, at, PIECE)?
+        let both = std.num.min<u64>(a.len(), b.len())
+        if a[0..both] != b[0..both] { for i in 0..both { if a[i] != b[i] { return .Some(at + i) } } }
+        if a.len() != b.len() { return .Some(at + both) }
+        if both == 0 { return .None }
+        at += both
+    }
+    .None
+}

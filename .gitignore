@@ -1,0 +1,11 @@
+.blood/
+/build/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/tinkerdrawer
+.DS_Store
