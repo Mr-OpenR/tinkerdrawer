@@ -65,3 +65,24 @@ test "a private file is readable, and on Windows only its owner is on its list" 
         assert (try dir.close()).is_ok()
     }
 }
+
+priv fn icacls(args: [str]) -> str needs { std.sys.Process } {
+    let ask = std.sys.command("C:\\Windows\\System32\\icacls.exe")
+    ask.args = args.to_vec()
+    let got = try std.sys.run_bytes(ask, 65536)
+    if got is .Ok(g) { std.text.from_utf8_lossy(g.stdout.view_of()) } else { "" }
+}
+
+test "a private folder drops what was given to others directly" {
+    provide { tinkerdrawer.Machine } {
+        if !(std.os.target() is .Windows) { return }
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("tinkerdrawer") else { assert false; return }
+        let room = join(dir.path(), "room")
+        assert (try std.sys.Fs.make_dir_all(room)).is_ok()
+        // S-1-1-0 is everyone.
+        let _ = icacls([room.clone(), "/grant", "*S-1-1-0:(OI)(CI)R"])
+        assert only_me(room) && write_new(join(room, "a"), [65], PRIVATE)
+        assert std.text.split(icacls([join(room, "a")]), ":(").len() == 2
+        assert (try dir.close()).is_ok()
+    }
+}
