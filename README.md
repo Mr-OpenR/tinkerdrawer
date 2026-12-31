@@ -48,6 +48,7 @@ copy the only copy of something you cannot lose.
 ## Known limits
 
 - Files cannot be dragged into the window. Copy them in your file manager and press **Paste**, type the path, or press **Choose…**.
+- The very first start on Linux can show an empty window for a few seconds. Later starts are quick.
 - On Linux there is no **Choose…** button, and pictures cannot be copied. QR codes are saved to Downloads.
 - Text boxes are edited line by line and show the first 200 lines. All of the text is used.
 - A copied password stays on the clipboard until you copy something else. Windows and macOS are asked to keep
