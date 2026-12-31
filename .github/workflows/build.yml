@@ -67,7 +67,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libwayland-dev libfreetype-dev libharfbuzz-dev \
-            libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers xvfb imagemagick patchelf
+            libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers xvfb x11-utils imagemagick tesseract-ocr patchelf
           echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/wgpu.zip" "$WGPU"
@@ -137,9 +137,30 @@ jobs:
             Linux)
               sudo rm /usr/local/lib/libwgpu_native.so
               Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
-              (sleep 6; DISPLAY=:99 import -window root "$GITHUB_WORKSPACE/window.png") &
-              DISPLAY=:99 node "$GITHUB_WORKSPACE/scripts/smoke.mjs" ./tinkerdrawer; wait %2 || true ;;
-            macOS) node "$GITHUB_WORKSPACE/scripts/smoke.mjs" Tinkerdrawer.app/Contents/MacOS/tinkerdrawer ;;
+              export DISPLAY=:99
+              node "$GITHUB_WORKSPACE/scripts/smoke.mjs" ./tinkerdrawer
+              # An open window can still be blank, so its words are read too.
+              ./tinkerdrawer & app=$!
+              for i in $(seq 15); do
+                sleep 1
+                import -window root "$GITHUB_WORKSPACE/window.png"
+                colours=$(identify -format %k "$GITHUB_WORKSPACE/window.png")
+                echo "after $i s: $colours colours"
+                if [ "$colours" -gt 100 ]; then break; fi
+              done
+              xwininfo -root -tree
+              tesseract "$GITHUB_WORKSPACE/window.png" - | tee words.txt
+              kill $app
+              grep -q "Password maker" words.txt ;;
+            macOS)
+              app=Tinkerdrawer.app/Contents/MacOS/tinkerdrawer
+              node "$GITHUB_WORKSPACE/scripts/smoke.mjs" $app
+              ./$app & app=$!
+              sleep 8
+              screencapture -x "$GITHUB_WORKSPACE/window.png"
+              swift "$GITHUB_WORKSPACE/scripts/ocr.swift" "$GITHUB_WORKSPACE/window.png" | tee words.txt
+              kill $app
+              grep -q "Password maker" words.txt ;;
             Windows)
               node "$GITHUB_WORKSPACE/scripts/smoke.mjs" ./tinkerdrawer.exe
               node "$GITHUB_WORKSPACE/scripts/smoke.mjs" "./Tinkerdrawer Window.exe" ;;
@@ -151,11 +172,11 @@ jobs:
           path: tinkerdrawer-${{ matrix.name }}.*
           if-no-files-found: error
 
-      # A look at the Linux window, which nobody sees otherwise.
+      # A look at the windows that nobody sees otherwise.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: runner.os == 'Linux' && !cancelled()
+        if: runner.os != 'Windows' && !cancelled()
         with:
-          name: linux-window
+          name: window-${{ matrix.name }}
           path: window.png
 
   release:
