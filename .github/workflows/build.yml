@@ -138,8 +138,8 @@ jobs:
               sudo rm /usr/local/lib/libwgpu_native.so
               Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
               export DISPLAY=:99
-              node "$GITHUB_WORKSPACE/scripts/smoke.mjs" ./tinkerdrawer
-              # An open window can still be blank, so its words are read too.
+              # An open window can still be blank, so its words are read too. This comes first, because
+              # the first start is the slowest.
               ./tinkerdrawer & app=$!
               for i in $(seq 15); do
                 sleep 1
@@ -151,7 +151,8 @@ jobs:
               xwininfo -root -tree
               tesseract "$GITHUB_WORKSPACE/window.png" - | tee words.txt
               kill $app
-              grep -q "Password maker" words.txt ;;
+              grep -q "Password maker" words.txt
+              node "$GITHUB_WORKSPACE/scripts/smoke.mjs" ./tinkerdrawer ;;
             macOS)
               app=Tinkerdrawer.app/Contents/MacOS/tinkerdrawer
               node "$GITHUB_WORKSPACE/scripts/smoke.mjs" $app
