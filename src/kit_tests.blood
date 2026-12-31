@@ -101,3 +101,14 @@ test "sample text from a form is never used for somebody who cannot see the form
     let said = std.text.join(assumed, "; ")
     assert said.contains("order") && !said.contains("column")
 }
+
+test "a file can stand in for the text of a table tool" {
+    let all = tinkerdrawer.registry.all()
+    for id in ["csv-summary", "csv-clean", "csv-duplicates", "csv-validate", "csv-to-json", "json-to-csv"] {
+        let s = all[tinkerdrawer.registry.find(all, id) ?? 0].clone()
+        let (settings, _) = tinkerdrawer.cli.without_samples(s, [("file", "p.csv")])
+        assert (try prepare(s, settings)).is_ok()
+        let (nothing, _) = tinkerdrawer.cli.without_samples(s, [])
+        assert (try prepare(s, nothing)).is_err()
+    }
+}

@@ -1896,6 +1896,7 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut budget: u64) 
         }
         .Map => {
             let object = std.json.object()
+            let names: Set<str> = Set.new()
             let next = doc.first_child(id)
             while next is .Some(k) {
                 let key = match yaml_value(doc, k, depth + 1, mut budget)? {
@@ -1905,6 +1906,7 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut budget: u64) 
                     .Null => "null"
                     _ => fail tinkerdrawer.kit.wrong("text", "A name in this YAML is itself a list or object, which JSON cannot hold.")
                 }
+                if !names.insert(key.clone()) { fail tinkerdrawer.kit.wrong("text", "The name \"$key\" is there more than once in the same place.") }
                 let .Some(v) = doc.next_child(id, k) else { break }
                 object.push(key, yaml_value(doc, v, depth + 1, mut budget)?)
                 next = doc.next_child(id, v)

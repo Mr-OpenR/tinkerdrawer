@@ -90,6 +90,9 @@ pub enum Msg {
 pub fn search_id() -> ui.Id { ui.key("window").child("root").child("content").child("search").child("input") }
 
 /// Indexes into `s.all` that Home lists, best first.
+/// The search page lists this many tools at most.
+pub const LISTED: u64 = 40
+
 pub fn shown(s: State) -> Vec<u64> { if s.query.trim().is_empty() { [] } else { tinkerdrawer.kit.search(s.all, s.query) } }
 
 priv fn go(mut s: State, page: Page) {
@@ -147,7 +150,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Search(text) => set_query(mut s, text)
         .Move(by) => {
-            let last = shown(s).len().to_i64() - 1
+            let last = std.num.min<u64>(shown(s).len(), LISTED).to_i64() - 1
             s.selected = std.num.max<i64>(0, std.num.min<i64>(last, s.selected.to_i64() + by)).to_u64()
         }
         .Return => press_return(mut s, mut cmds)

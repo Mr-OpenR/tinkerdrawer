@@ -641,7 +641,8 @@ priv fn timestamp(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tink
     let m = when(a.get("value"), a.get("zone"), "value")?
     let now = tinkerdrawer.clock.moment(.Now, "", [])?
     let utc = m.rows[0].clone()
-    let here = m.here.clone()
+    // A date can be typed with another place's zone, so your own is asked for by itself.
+    let here = tinkerdrawer.clock.moment(.Unix(m.unix), a.get("zone"), [])?.here.clone()
     let typed = a.get("value").trim().clone()
     let from_number = !typed.is_empty() && small(std.text.split(typed, ".")[0].replace("-", "")).is_some() && !typed[1..typed.len()].contains("-")
     let out = say(if from_number { stamp(here) } else { "${m.unix}" })

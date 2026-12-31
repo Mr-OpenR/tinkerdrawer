@@ -96,7 +96,7 @@ priv fn units_page(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
         v.text("unit", units[s.unit_from].name, ink(mut v, t.text, 15.0, ui.FACE_MEDIUM))
         v.text("toast", s.toast, small)
     }
-    let amount = try std.num.parse_f64(s.unit_amount.replace(",", "").trim())
+    let amount = typed_amount(s.unit_amount)
     let name = ink(mut v, t.muted, 13.0, ui.FACE_REGULAR)
     let value = ink(mut v, t.text, 15.0, ui.FACE_MEDIUM)
     v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
@@ -109,8 +109,8 @@ priv fn units_page(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
             v.row(units[i].name, ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center, style: row }) { mut v =>
                 v.text_box("name", units[i].name, .Fixed(140.0), .Hug, name)
                 let shown = match amount {
-                    .Ok(x) => tinkerdrawer.units.show_number(tinkerdrawer.units.convert(x, s.unit_kind, s.unit_from, i))
-                    .Err(_) => "–"
+                    .Some(x) => tinkerdrawer.units.show_number(tinkerdrawer.units.convert(x, s.unit_kind, s.unit_from, i))
+                    .None => "–"
                 }
                 v.text("value", shown, value)
                 v.spacer("gap", .Fill, .Fixed(1.0))
@@ -143,3 +143,6 @@ priv fn settings_page(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
     }
     v.spacer("rest", .Fill, .Fill)
 }
+
+/// `.None` for what is not a number, and for "2,5", which could mean two things.
+pub fn typed_amount(typed: str) -> Option<f64> { (try std.num.parse_f64(tinkerdrawer.kit.without_commas(typed.trim()) ?? "")).ok() }

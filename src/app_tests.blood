@@ -285,3 +285,25 @@ test "arrow keys change the choice in an open menu, and Return closes it" {
 }
 
 priv fn menu_trigger(at: u64, s: State) -> ui.Id { field_id(spec(s).fields[at].key).child("trigger").child("action") }
+
+test "pasting replaces the sample text, but not your own" {
+    let r = rig()
+    r.open("word-count")
+    let at = areas(spec(r.s))[0]
+    r.send(.Bench(.Pasted { at, text: "mine" }))
+    assert r.s.bench.values[at] == "mine"
+    r.send(.Bench(.Pasted { at, text: "more" }))
+    assert r.s.bench.values[at] == "mine\nmore"
+}
+
+test "a decimal comma is not read as thousands on the units page" {
+    assert typed_amount("2,5") == .None && typed_amount("1,250.5") == .Some(1250.5) && typed_amount(" 3 ") == .Some(3.0) && typed_amount("") == .None
+}
+
+test "the arrow keys stop at the last tool that is shown" {
+    let r = rig()
+    r.type(search_id(), "a")
+    assert shown(r.s).len() > 40
+    for i in 0..60 { r.send(.Move(1)) }
+    assert r.s.selected == 39
+}

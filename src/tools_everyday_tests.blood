@@ -234,3 +234,16 @@ test "a pace can come from more than an hour of minutes" {
     assert health("running-pace", [("distance", "21.0975"), ("time", "105:00")]) == health("running-pace", [("distance", "21.0975"), ("time", "1:45:00")])
     assert health("running-pace", [("distance", "5"), ("time", "25:00")]) == "5:00 per km" && health("running-pace", [("time", "25:75")]) == "refused: time"
 }
+
+test "a timestamp is shown in your place, not in the one that was typed" {
+    provide { tinkerdrawer.Machine } {
+        for s in specs() {
+            if s.id != "unix-timestamp" { continue }
+            let .Ok(a) = try tinkerdrawer.kit.prepare(s, [("value", "2026-07-01T12:00:00+05:30"), ("zone", "Tokyo")]) else { assert false; return }
+            let .Ok(o) = try timestamp(a) else { assert false; return }
+            let here = ""
+            for r in o.rows { if r.label == "ISO 8601 where you are" { here = r.value.clone() } }
+            assert here == "2026-07-01T15:30:00+09:00"
+        }
+    }
+}

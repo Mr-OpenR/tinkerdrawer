@@ -1,6 +1,6 @@
 // Makes src/zones.blood: when each time zone's clocks change, from the zone data inside Node.
 // Run: node scripts/zones.mjs > src/zones.blood
-const FROM = Date.UTC(1970, 0, 1) / 1000, TO = Date.UTC(2038, 0, 1) / 1000, HOUR = 3600;
+const FROM = Date.UTC(1970, 0, 1) / 1000, TO = Date.UTC(2066, 0, 1) / 1000, HOUR = 3600;
 const names = [...new Set([...Intl.supportedValuesOf('timeZone'), 'Asia/Kolkata', 'Europe/Kyiv', 'Asia/Ho_Chi_Minh', 'Asia/Kathmandu', 'Asia/Yangon', 'America/Argentina/Buenos_Aires', 'America/Nuuk'])].sort();
 const offsets = name => {
   const f = new Intl.DateTimeFormat('en-US', { timeZone: name, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
@@ -23,7 +23,7 @@ for (const name of names) {
   }
   lines.set(out, [...(lines.get(out) ?? []), name]);
 }
-console.log('/// When the clocks change in each time zone. Made by scripts/zones.mjs from Unicode\'s zone data\n/// ' + `(tzdata ${process.versions.tz}); do not edit.\n///\n/// A line is: names with commas, a bar, minutes ahead of UTC in 1970, then "minute:offset" for each change,\n/// where the minute counts from 1970 in base 36. It ends in 2037.\nnamespace tinkerdrawer.clock\n`);
+console.log('/// When the clocks change in each time zone. Made by scripts/zones.mjs from Unicode\'s zone data\n/// ' + `(tzdata ${process.versions.tz}); do not edit.\n///\n/// A line is: names with commas, a bar, minutes ahead of UTC in 1970, then "minute:offset" for each change,\n/// where the minute counts from 1970 in base 36. It ends in 2065.\nnamespace tinkerdrawer.clock\n`);
 console.log('priv const ZONES: [str; ' + lines.size + '] = [');
 for (const [out, who] of lines) console.log(`    "${who.join(',')}|${out}"`);
 console.log(']');

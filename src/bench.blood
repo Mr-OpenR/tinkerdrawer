@@ -163,7 +163,7 @@ pub fn update_bench(mut s: State, move msg: BenchMsg, mut cmds: ui.Cmds<Msg>) {
             let real = text.replace("\r\n", "\n").replace("\r", "\n")
             if holds_paths(spec(s).fields[at].kind) { add_paths(mut s, at, tinkerdrawer.lines.of(real)); run_if_instant(mut s); return }
             let old = s.bench.values[at].clone()
-            change(mut s, at, if old.trim().is_empty() { real } else { "$old\n$real" })
+            change(mut s, at, if old.trim().is_empty() || old == spec(s).fields[at].start { real } else { "$old\n$real" })
         }
         .Menu(at) => {
             s.bench.menu = if s.bench.menu == .Some(at) { .None } else { .Some(at) }

@@ -176,6 +176,15 @@ pub fn without_commas(text: str) -> Option<str> {
 /// "" for what is not a number.
 priv fn tidy_number(text: str) -> str { without_commas(text.replace("$", "").replace("%", "").trim()) ?? "" }
 
+/// Whether a file was chosen in a tool that takes one in place of its text.
+priv fn gives_file(s: Spec, given: [(str, str)]) -> bool {
+    for f in s.fields {
+        if f.kind != .File || !f.optional { continue }
+        for g in given { if g.0 == f.key && !g.1.trim().is_empty() { return true } }
+    }
+    false
+}
+
 /// Fills in what was left out, and checks the rest. The same rules for people, commands and agents.
 pub fn prepare(s: Spec, given: [(str, str)]) -> Args fails { Problem } {
     let out = Args {}
@@ -187,7 +196,7 @@ pub fn prepare(s: Spec, given: [(str, str)]) -> Args fails { Problem } {
     for f in s.fields {
         let value = f.start.clone()
         for g in given { if g.0 == f.key { value = g.1.clone() } }
-        if value.trim().is_empty() && !f.optional && f.kind != .Switch { fail wrong(f.key, "${f.label} is still empty.") }
+        if value.trim().is_empty() && !f.optional && f.kind != .Switch && !(f.kind == .Area && gives_file(s, given)) { fail wrong(f.key, "${f.label} is still empty.") }
         match f.kind {
             .Number => {
                 if !value.trim().is_empty() {

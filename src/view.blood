@@ -149,7 +149,7 @@ priv fn home(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
         return
     }
     v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
-        for i in 0..std.num.min<u64>(list.len(), 40) { tool_row(s, s.all[list[i]], list[i], s.answer.is_none() && i == s.selected, t, mut v) }
+        for i in 0..std.num.min<u64>(list.len(), LISTED) { tool_row(s, s.all[list[i]], list[i], s.answer.is_none() && i == s.selected, t, mut v) }
     }
 }
 

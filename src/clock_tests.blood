@@ -50,3 +50,11 @@ test "a time that happens twice or never is told" {
 test "unknown places are named" {
     provide { tinkerdrawer.Machine } { for bad in ["Atlantis", "+19:00", "+1:99", "+a"] { assert at(0, bad).contains("I do not know the place \"$bad\"") } }
 }
+
+test "years just after 2037 use today's rules, and accents do not matter" {
+    provide { tinkerdrawer.Machine } {
+        // 2040-07-15 12:00 UTC.
+        assert at(2225966400, "Cairo") == "2040-7-15 15:0 180 summer" && at(2225966400, "Mexico City") == "2040-7-15 6:0 -360"
+        assert at(1768478400, "São Paulo") == "2026-1-15 9:0 -180" && at(1768478400, "Bogotá") == "2026-1-15 7:0 -300"
+    }
+}

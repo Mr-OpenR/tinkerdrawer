@@ -171,3 +171,8 @@ test "big jobs finish quickly" {
     // Every row matches every other: 400 million rows would fill the memory.
     assert headline("csv-join", [("text", table.clone()), ("other", table.clone()), ("column", "id")]).starts_with("error: ")
 }
+
+test "a YAML name that is there twice is refused" {
+    assert headline("yaml-validate", [("text", "a: 1\na: 2")]).contains("more than once")
+    assert headline("yaml-validate", [("text", "a: 1\nb:\n  a: 2")]) == "This is valid YAML"
+}

@@ -774,6 +774,17 @@ priv fn apart(map: Map<u32, (u32, u32)>, c: u32) -> Vec<u32> {
     out
 }
 
+/// "são paulo" as "sao paulo".
+pub fn without_accents(s: str) -> str {
+    let map = accent_map()
+    let out = ""
+    for c: u32 in s.chars() {
+        let base = apart(map, c)[0]
+        if !(base >= 0x300 && base <= 0x36f) { put(mut out, base) }
+    }
+    out
+}
+
 priv fn together(map: Map<u32, (u32, u32)>) -> Map<(u32, u32), u32> {
     let out: Map<(u32, u32), u32> = Map.new()
     for t in accents() {

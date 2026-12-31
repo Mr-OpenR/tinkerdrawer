@@ -610,6 +610,8 @@ priv fn scan(text: str, mut spans: Vec<Span>, kind: str) {
     for groups in clusters(text) {
         let from: u64 = 0
         while from < groups.len() {
+            // A date is not part of a phone or card number, even with a time after it.
+            if (kind == "phone" || kind == "card") && starts_with_date(text, groups.view_of(), from) { from += 3; continue }
             let next = from + 1
             let count: u64 = 0
             let end = from
@@ -631,6 +633,22 @@ priv fn scan(text: str, mut spans: Vec<Span>, kind: str) {
 priv fn date_like(s: str) -> bool {
     let parts = std.text.split(s.replace("/", "-").replace(".", "-"), "-")
     parts.len() == 3 && ((parts[0].len() == 4 && parts[1].len() <= 2 && parts[2].len() <= 2) || (parts[2].len() == 4 && parts[0].len() <= 2 && parts[1].len() <= 2))
+}
+
+/// Whether three groups are a whole date with a space or nothing after it. Stricter than `date_like`,
+/// because what is taken for a date here is not hidden.
+priv fn starts_with_date(text: str, groups: [Digits], from: u64) -> bool {
+    if from + 3 > groups.len() { return false }
+    let lo = groups[from].lo
+    let hi = groups[from + 2].hi
+    if !date_like(text[lo..hi]) || (lo > 0 && text.byte(lo - 1) == '+') || (hi < text.len() && text.byte(hi) != ' ') { return false }
+    let year_first = groups[from].count == 4
+    let year = text[lo..lo + 4].clone()
+    if !year_first { year = text[hi - 4..hi].clone() }
+    let day = groups[if year_first { from + 2 } else { from }]
+    let a = (try std.num.parse_f64(text[groups[from + 1].lo..groups[from + 1].hi])).ok() ?? 0.0
+    let b = (try std.num.parse_f64(text[day.lo..day.hi])).ok() ?? 0.0
+    (year.starts_with("19") || year.starts_with("20")) && a >= 1.0 && b >= 1.0 && std.num.min<f64>(a, b) <= 12.0 && std.num.max<f64>(a, b) <= 31.0
 }
 
 /// Where the found thing starts, when the groups from `from` to `end` are one of its kind.

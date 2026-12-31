@@ -84,15 +84,24 @@ pub fn run(id: str, a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { ti
     }
 }
 
+/// Whether the pasted words hold this checksum, which may have a file name beside it or spaces in it.
+priv fn same_sum(pasted: str, sum: str) -> bool {
+    let words = std.text.split_whitespace(std.text.lower(pasted))
+    for w in words { if w == sum { return true } }
+    std.text.join(words, "") == sum
+}
+
 priv fn checksum(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out needs { tinkerdrawer.Machine } fails { tinkerdrawer.kit.Problem } {
     let out = tinkerdrawer.kit.answer(tinkerdrawer.files.hash(a.get("file"), a.get("kind"))?)
     let expected = std.text.join(std.text.split_whitespace(std.text.lower(a.get("expected"))), "")
     if !expected.is_empty() {
-        let same = expected == out.answer
+        let same = same_sum(a.get("expected"), out.answer)
         let length = out.answer.len()
         out.row(a.get("kind"), out.answer)
         out.answer = if same { "It matches" } else { "It does NOT match" }
-        if !same { out.note = if expected.len() != length { "What you pasted is the wrong length for ${a.get("kind")}. Check which kind it is." } else { "The file may be damaged or not the one you meant to download." } }
+        let right_length = expected.len() == length
+        for w in std.text.split_whitespace(a.get("expected")) { if w.len() == length { right_length = true } }
+        if !same { out.note = if !right_length { "What you pasted is the wrong length for ${a.get("kind")}. Check which kind it is." } else { "The file may be damaged or not the one you meant to download." } }
     }
     out
 }

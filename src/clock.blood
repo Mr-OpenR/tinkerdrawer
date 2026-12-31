@@ -37,7 +37,7 @@ priv struct Zone {
 priv const DAY: i64 = 86400
 /// The last whole year in the table. Later years follow the same rules, 28 years on, when the
 /// calendar repeats itself.
-priv const LAST: i64 = 2145916800
+priv const LAST: i64 = 3029529600
 priv const CYCLE: i64 = 883612800
 
 /// Names people use that are not the last part of a zone's own name.
@@ -113,6 +113,7 @@ priv fn zone_named(typed: str) -> Option<Zone> {
         let .Some(n) = offset_named(offset) else { return .None }
         return .Some(Zone { name: typed.trim().clone(), fixed: .Some(n) })
     }
+    name = tinkerdrawer.tools.text.without_accents(name)
     for n in NICKNAMES { if n.0 == name { return table(std.text.lower(n.1)) } }
     table(name.replace(" ", "_"))
 }

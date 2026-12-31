@@ -31,3 +31,9 @@ test "bytes to search for are read in pairs" {
     assert bytes.len() == 3 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e
     assert needle("0x8") == .None && needle("0xzz") == .None
 }
+
+test "a checksum is found in the line that other programs print" {
+    let sum = "900150983cd24fb0d6963f7d28e17f72"
+    for pasted in [sum.clone(), "$sum  p.csv", "MD5 (p.csv) = $sum", "90015098 3cd24fb0 d6963f7d 28e17f72", "900150983CD24FB0D6963F7D28E17F72 *p.csv"] { assert same_sum(pasted, sum) }
+    for other in ["", "p.csv", "900150983cd24fb0d6963f7d28e17f73  p.csv"] { assert !same_sum(other, sum) }
+}

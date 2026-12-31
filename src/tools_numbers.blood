@@ -1576,6 +1576,7 @@ priv fn starting(move s: tinkerdrawer.kit.Spec, key: str, value: str) -> tinkerd
     s
 }
 
+priv fn cents(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
 priv fn cash(x: f64) -> str { tinkerdrawer.kit.money(x) }
 priv fn part(x: f64) -> str { "${tinkerdrawer.kit.pretty(x)}%" }
 
@@ -1954,11 +1955,15 @@ priv fn freelance(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out fails { tink
 priv fn tip(a: tinkerdrawer.kit.Args) -> tinkerdrawer.kit.Out fails { tinkerdrawer.kit.Problem } {
     let people = a.whole("people", 1, 1000)?
     let bill = not_negative(a, "bill")?
-    let extra = bill * not_negative(a, "percent")? / 100.0
-    let total = bill + extra
-    let out = say("${cash(total / people.to_f64())} each")
+    let extra = cents(bill * not_negative(a, "percent")? / 100.0)
+    let total = cents(bill + extra)
+    let each = cents(total / people.to_f64())
+    let out = say("${cash(each)} each")
     out.row("Tip", cash(extra))
     out.row("Total", cash(total))
+    let left = cents(total - each * people.to_f64())
+    if left > 0.0 { out.note = "That is ${cash(left)} less than the total." }
+    if left < 0.0 { out.note = "That is ${cash(0.0 - left)} more than the total." }
     out
 }
 

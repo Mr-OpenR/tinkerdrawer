@@ -170,3 +170,11 @@ test "a decimal comma is refused, not read as a number a hundred times too big" 
     assert wrote("amount-in-words", [("amount", "12,34,567.50"), ("currency", "Indian rupees")]).starts_with("Twelve lakh") || wrote("amount-in-words", [("amount", "12,34,567.50")]).starts_with("One million")
     assert wrote("amount-in-words", [("amount", "1,000")]) == "One thousand dollars only"
 }
+
+test "a shared bill adds up to the cent, or says what is left" {
+    let tip = [("bill", "10.05"), ("percent", "10"), ("people", "1")]
+    let t = tinkerdrawer.kit.without_commas(row("tip", tip, "Tip")) ?? ""
+    assert (t == "1.00" && row("tip", tip, "Total") == "11.05") || (t == "1.01" && row("tip", tip, "Total") == "11.06")
+    let noted: fn(str, str) -> str = { bill, people => match try of("split-bill", [("bill", bill.clone()), ("people", people.clone())]) { .Ok(o) => o.note.clone(), .Err(_) => "refused" } }
+    assert noted("100", "3") == "That is 0.01 less than the total." && noted("20", "3") == "That is 0.01 more than the total." && noted("50", "2") == ""
+}

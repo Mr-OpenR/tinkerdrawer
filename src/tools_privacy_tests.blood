@@ -201,3 +201,9 @@ test "hidden words are found whatever their capitals, in every alphabet" {
 test "first names are noticed even where the system has no dictionary" {
     for p in ["Margaret2024!", "Mohammed#1987", "elephant77"] { assert bits(p) < 60.0 }
 }
+
+test "a date with a time after it is not a phone number" {
+    for plain in ["Meeting 2026-12-31 12:30 ok", "Due 31-12-2026 12:30", "Log 2026-12-31 12.30"] { assert hidden(plain) == plain }
+    assert hidden("On 2026-12-31 555-123-4567") == "On 2026-12-31 [phone]"
+    assert hidden("+2012-12-12 3456").contains("[phone]") && hidden("Call 0171-23-45 6789").contains("[phone]")
+}
